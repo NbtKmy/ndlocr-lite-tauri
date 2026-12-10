@@ -1,11 +1,13 @@
 /**
  * 認識専用 Web Worker
- * rec30 / rec50 / rec100 の3モデルを保持し、charCountCategory に応じて使い分ける
+ * rec30 / rec50 / rec100 の3モデルを保持し、NDLOCR-Lite v2 のカスケード（recognition-cascade.ts）で使い分ける
  */
 
 import './onnx-config'
 import { loadModel, setModelBaseUrl } from './model-loader'
 import { TextRecognizer } from './text-recognizer'
+import { JA_REC_INPUT_SHAPES } from './model-files'
+import { recognizeLineWithRecognizers } from './recognition-cascade'
 import type { RecWorkerInMessage, RecWorkerOutMessage } from '../types/recognition-worker'
 import type { RecognitionLanguage } from '../types/model-config'
 
@@ -15,14 +17,6 @@ let rec100: TextRecognizer | null = null
 let recEuropean: TextRecognizer | null = null
 let singleModelMode = false
 let currentLanguage: RecognitionLanguage = 'ja'
-
-function selectRecognizer(_charCountCategory?: number): TextRecognizer {
-  if (currentLanguage === 'european') return recEuropean!
-  if (singleModelMode) return rec100!
-  if (_charCountCategory === 3) return rec30!
-  if (_charCountCategory === 2) return rec50!
-  return rec100!
-}
 
 self.onmessage = async (e: MessageEvent<RecWorkerInMessage>) => {
   const msg = e.data
@@ -43,7 +37,7 @@ self.onmessage = async (e: MessageEvent<RecWorkerInMessage>) => {
         const d100 = await loadModel('recognition100', (p) => {
           self.postMessage({ type: 'REC_PROGRESS', progress: p } satisfies RecWorkerOutMessage)
         })
-        rec100 = new TextRecognizer([1, 3, 16, 768]); await rec100.initialize(d100)
+        rec100 = new TextRecognizer([...JA_REC_INPUT_SHAPES.rec100]); await rec100.initialize(d100)
       } else {
         const progresses = [0, 0, 0]
         const reportProgress = () => {
@@ -57,9 +51,9 @@ self.onmessage = async (e: MessageEvent<RecWorkerInMessage>) => {
           loadModel('recognition100', (p) => { progresses[2] = p; reportProgress() }),
         ])
 
-        rec30  = new TextRecognizer([1, 3, 16, 256]); await rec30.initialize(d30)
-        rec50  = new TextRecognizer([1, 3, 16, 384]); await rec50.initialize(d50)
-        rec100 = new TextRecognizer([1, 3, 16, 768]); await rec100.initialize(d100)
+        rec30  = new TextRecognizer([...JA_REC_INPUT_SHAPES.rec30]); await rec30.initialize(d30)
+        rec50  = new TextRecognizer([...JA_REC_INPUT_SHAPES.rec50]); await rec50.initialize(d50)
+        rec100 = new TextRecognizer([...JA_REC_INPUT_SHAPES.rec100]); await rec100.initialize(d100)
       }
 
       self.postMessage({ type: 'REC_READY' } satisfies RecWorkerOutMessage)
@@ -70,7 +64,14 @@ self.onmessage = async (e: MessageEvent<RecWorkerInMessage>) => {
     try {
       const results: Array<{ id: number; text: string; confidence: number }> = []
       for (const job of msg.jobs) {
-        const r = await selectRecognizer(job.charCountCategory).recognizeCropped(job.croppedImageData)
+        const r = currentLanguage === 'european'
+          ? await recEuropean!.recognizeLine(job.croppedImageData)
+          : await recognizeLineWithRecognizers(
+              job.croppedImageData,
+              job.charCountCategory,
+              { rec30, rec50, rec100: rec100! },
+              singleModelMode
+            )
         results.push({ id: job.id, text: r.text, confidence: r.confidence })
       }
       self.postMessage({ type: 'REC_COMPLETE', results } satisfies RecWorkerOutMessage)

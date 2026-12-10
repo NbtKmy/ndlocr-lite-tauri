@@ -6,6 +6,7 @@ import { PDFDocument, PDFFont, rgb } from 'pdf-lib'
 import fontkit from '@pdf-lib/fontkit'
 import type { ReviewedEntry } from '../pipeline/types'
 import type { SruMetadata } from '../ai/sru-client'
+import { applyCharacterInclusion } from '../utils/characterInclusion'
 
 const PAGE_WIDTH = 595.28
 const PAGE_HEIGHT = 841.89
@@ -43,6 +44,20 @@ function wrapText(text: string, font: PDFFont, size: number, maxWidth: number): 
   }
   if (current) lines.push(current)
   return lines.length > 0 ? lines : ['']
+}
+
+/**
+ * PDF に描くエントリのテキストを用意する。見出し・著者は異体字包摂（旧字体・異体字 → 新字体）を適用し、
+ * 書籍タイトル（SRU の書誌情報）には適用しない。
+ */
+export function prepareTocPdfEntries(
+  entries: ReviewedEntry[]
+): Array<{ level: number; heading: string; contributor: string | null }> {
+  return entries.map((e) => ({
+    level: e.level,
+    heading: applyCharacterInclusion(e.heading_text),
+    contributor: e.contributor ? applyCharacterInclusion(e.contributor) : null,
+  }))
 }
 
 export async function generateTocPdf(meta: SruMetadata, entries: ReviewedEntry[]): Promise<Uint8Array> {
@@ -84,12 +99,12 @@ export async function generateTocPdf(meta: SruMetadata, entries: ReviewedEntry[]
   })
   y -= 20
 
-  for (const entry of entries) {
+  for (const entry of prepareTocPdfEntries(entries)) {
     const size = levelFontSize(entry.level)
     const indent = MARGIN + Math.max(0, entry.level - 1) * INDENT_PER_LEVEL
     const maxWidth = PAGE_WIDTH - MARGIN - indent
 
-    const headingLines = wrapText(entry.heading_text, font, size, maxWidth)
+    const headingLines = wrapText(entry.heading, font, size, maxWidth)
     for (const line of headingLines) {
       ensureSpace(size + 4)
       drawLine(line, indent, size)

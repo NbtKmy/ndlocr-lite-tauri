@@ -7,8 +7,9 @@
  */
 
 import type { RecognitionLanguage } from '../types/model-config'
+import { JAPANESE_MODEL_FILES, OCR_MODEL_VERSION } from './model-files'
 
-export const MODEL_VERSION = '1.0.0'
+export const MODEL_VERSION = OCR_MODEL_VERSION
 
 // ワーカー初期化時に useOCRWorker から渡されるベースURL
 let _modelBaseUrl = '/models'
@@ -27,10 +28,10 @@ export function setPreloadedBuffer(modelType: string, buffer: ArrayBuffer) {
 function getModelUrl(modelType: string): string {
   const base = _modelBaseUrl
   const map: Record<string, string> = {
-    layout:              `${base}/deim-s-1024x1024.onnx`,
-    recognition30:       `${base}/parseq-ndl-30.onnx`,
-    recognition50:       `${base}/parseq-ndl-50.onnx`,
-    recognition100:      `${base}/parseq-ndl-100.onnx`,
+    layout:              `${base}/${JAPANESE_MODEL_FILES.layout}`,
+    recognition30:       `${base}/${JAPANESE_MODEL_FILES.recognition30}`,
+    recognition50:       `${base}/${JAPANESE_MODEL_FILES.recognition50}`,
+    recognition100:      `${base}/${JAPANESE_MODEL_FILES.recognition100}`,
     recognitionEuropean: `${base}/parseq-multilingual.onnx`,
     mathEncoder:         `${base}/mfr-encoder.onnx`,
     mathDecoder:         `${base}/mfr-decoder.onnx`,

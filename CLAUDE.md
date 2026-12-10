@@ -33,11 +33,13 @@
 
 NDLOCR Lite for TOC は、国立国会図書館の NDLOCR-Lite をベースに、Tauri v2 でデスクトップアプリケーション化したもの。ISBN入力から始まる図書館向けパイプライン（SRU連携、目次PDF取得、OCR、ローカルLLM構造化、human-in-the-loopレビュー、JSONL出力）を備える。また、スタンドアロンのOCRタブ機能も保有し、AI（Claude、GPT、Gemini等）による校正機能で歴史的文書のデジタル化精度を向上させる。
 
+> **注意:** このOCRタブ（`src/App.tsx` + TextEditor / SettingsModal）は現在 UI にマウントされていない（`src/main.tsx` が描画するのは InboxView / ReviewView / CreditsView のみ。AppBar のタブは「パイプライン」「クリエイター」）。コードは残っているが、画面からは到達できない。以降の「OCRタブ」の記述はコード上の機能説明であり、現行UIでは使えない。パイプラインのOCR（InboxView → `useOCRWorker.ts` の `processImage`）は同じ Worker を共有している。
+
 **v0.15.0 〜: Tauri v2 によるデスクトップアプリ化**
 - パイプラインモード（メイン）: ISBN → SRU（MARC-XML）→ 目次PDF取得 → OCR → ローカルLLM構造化 → human-in-the-loop レビュー → JSONL出力
-- OCRタブ（補助）: スタンドアロンOCR機能。Tauri Webview 内で ONNX Runtime Web（WASM）によるOCR推論を実行
+- OCRタブ（補助・**現在UI未マウント**）: スタンドアロンOCR機能。Tauri Webview 内で ONNX Runtime Web（WASM）によるOCR推論を実行
 
-**OCRタブ機能:**
+**OCRタブ機能（`src/App.tsx`。現在UI未マウントのため画面からは使えない）:**
 - Tauri デスクトップアプリケーションで実行。ONNX Runtime Web（WASM）によるOCR推論
 - サーバーに画像を送信しない完全ローカル処理
 - 文書言語セレクタ（13言語）でOCRモデルとAI校正プロンプトを自動連動
@@ -55,13 +57,17 @@ NDLOCR Lite for TOC は、国立国会図書館の NDLOCR-Lite をベースに�
 - 改行削除（OCRブロック間隔から段落区切りを判定し、段落内改行のみ削除）
 - VFM変換（AIを使ってOCRテキストをVivliostyle Flavored Markdownに変換、改行削除後に使用可能）
 
+**NDLOCR-Lite v2 由来の処理（パイプラインのOCRで有効）:**
+- 縦中横の再認識: 縦書き行（h > w）の中の横組み数字・英字を常に再認識し、再認識の方が文字数が長い場合のみ採用する（設定なし。日本語モデルのみ）
+- 異体字包摂（旧字体・異体字→新字体）: 出力時にのみ適用する（entries.jsonl / CiNii JSON / 目次PDF）。review.json・draft.json・ReviewView の表示・編集は原文のまま
+
 詳細な開発計画は `docs/NDLOCR-Lite-Web-AI-開発計画書.md` を参照。
 
 ## 技術スタック
 
 - **フレームワーク:** Vite + React 19 + TypeScript
 - **デスクトップ:** Tauri v2（WKWebView内でOCR/WASM動作確認済み）
-- **OCRランタイム:** onnxruntime-web 1.20.0（WASM CPUバックエンド）
+- **OCRランタイム:** onnxruntime-web 1.17.3（WASM CPUバックエンド）。モデル・推論処理は NDLOCR-Lite v2.0.0 準拠（PARSeq入力高さ24。onnxruntime-web は入力メタデータを公開しないため `src/worker/model-files.ts` に定数で保持）
 - **PDF処理:** pdfjs-dist 4.9.0
 - **OCR処理:** Web Worker（非同期）
 - **ローカルLLM:** Ollama互換APIエンドポイント（reqwest経由、CORS回避）
@@ -70,7 +76,7 @@ NDLOCR Lite for TOC は、国立国会図書館の NDLOCR-Lite をベースに�
 - **モデルキャッシュ:** IndexedDB（OCR結果履歴のみ）
 - **差分表示:** diff-match-patch
 - **状態管理:** React Context + useReducer
-- **デプロイ:** Netlify（OCRタブのみ、COOP/COEPヘッダー必須）
+- **デプロイ:** Netlify（OCRタブのみ。OCRタブは現在UI未マウント。COOP/COEPヘッダー必須）
 
 ## コマンド
 
@@ -89,11 +95,11 @@ npm run mcp-server   # MCPテスト用モックサーバー起動（localhost:34
 ```
 ndlocr-lite-web-ai/
 ├── public/
-│   └── models/           # ONNXモデルファイル（約146MB合計）
-│       ├── deim-s-1024x1024.onnx    # レイアウト検出（38MB）
-│       ├── parseq-ndl-30.onnx       # 文字認識 ≤30文字（34MB）
-│       ├── parseq-ndl-50.onnx       # 文字認識 ≤50文字（35MB）
-│       └── parseq-ndl-100.onnx      # 文字認識 ≤100文字（39MB）
+│   └── models/           # ONNXモデルファイル（約157MB合計。実体は src-tauri/resources/models/ へのシンボリックリンク、NDLOCR-Lite v2.0.0）
+│       ├── deim-s-1024x1024-261124.onnx                      # レイアウト検出（40MB）
+│       ├── parseq-ndl-24x256-30-tiny-499epoch-261124.onnx    # 文字認識 ≤30文字（37MB、入力 24×256）
+│       ├── parseq-ndl-24x384-50-tiny-278epoch-261124.onnx    # 文字認識 ≤50文字（38MB、入力 24×384）
+│       └── parseq-ndl-24x768-100-tiny-153epoch-261124.onnx   # 文字認識 ≤100文字（43MB、入力 24×768）
 ├── src/
 │   ├── App.tsx               # メインアプリコンポーネント
 │   ├── main.tsx              # エントリポイント
@@ -133,12 +139,14 @@ ndlocr-lite-web-ai/
 │   │   ├── ciniiBatchExport.ts    # CiNii ID付き目次JSON一括出力（複数書籍→1つのJSON配列、既知NCIDはcinii_books.jsonlから再利用）
 │   │   └── jsonlBatchExport.ts    # JSONL一括再出力（埋め込み付き、複数書籍→books.jsonl/entries.jsonlをupsert、逐次処理・書籍間で中断可能・ログなし）
 │   ├── views/
-│   │   ├── InboxView.tsx          # 書籍キュー（ISBN入力・CSV一括・SRU解決ログ・処理状態管理・CiNii JSON一括出力・JSONL一括再出力）
+│   │   ├── InboxView.tsx          # 書籍キュー（ISBN入力・CSV一括・SRU解決ログ・処理状態管理・CiNii JSON一括出力・JSONL一括再出力。カードは書名＋MMS ID・ISBN 表示。書名/ISBNは list_books が sru_meta.json から付与する表示専用値で manifest.json には保存しない）
 │   │   ├── ReviewView.tsx         # human-in-the-loop レビュー（PDF表示・エントリ編集・自動保存・出力確認）
-│   │   └── EntryEditor.tsx        # 目次エントリ編集（テーブル/Markdown切替・ページフィルタ・キーボード操作）
+│   │   ├── EntryEditor.tsx        # 目次エントリ編集（テーブル/Markdown切替・ページフィルタ・キーボード操作・「＋ 追加 ▾」で選択行の上/下/最下部に挿入）
+│   │   └── entryInsert.ts         # エントリ挿入の純粋関数（選択行の階層・元ページを引き継ぎ、挿入後に seq を表示順で 1 から振り直す）
 │   ├── utils/
 │   │   ├── crypto.ts              # APIキー暗号化（Web Crypto API）
 │   │   ├── imagePreprocess.ts     # 画像前処理ユーティリティ
+│   │   ├── characterInclusion.ts  # 異体字包摂（旧字体・異体字→新字体。変換表は src/config/character_inclusion_mapping.csv を ?raw で取り込み）
 │   │   ├── sruConfig.ts           # SRU接続設定（エンドポイント・所蔵フィルタ、localStorage永続）
 │   │   ├── ollamaConfig.ts        # ローカルLLM設定（モデル・URL・useVision、localStorage永続）
 │   │   ├── outputConfig.ts        # 出力ディレクトリ設定（localStorage永続）
@@ -148,12 +156,17 @@ ndlocr-lite-web-ai/
 │   │   └── dewarp.ts              # 湾曲補正（大津二値化 + ストリップ曲率計測 + バイリニア補間）
 │   ├── worker/
 │   │   ├── math-recognizer.ts     # 数式認識（DeiT encoder + TrOCR decoder + BPEトークナイザー）
+│   │   ├── model-files.ts         # 日本語モデルのファイル名・PARSeq入力形状（高さ24）・OCRモデルバージョンの定義
+│   │   ├── layout-postprocess.ts  # レイアウト検出の後処理（同一クラス重なり抑制・信頼度しきい値0.25。純粋関数）
+│   │   ├── parseq-decode.ts       # PARSeq出力のデコード・「、。」前後スペース除去（純粋関数）
+│   │   ├── recognition-cascade.ts # カスケード制御（30→50→100の繰り上げ・100文字モデルの左右分割。純粋関数）
+│   │   ├── tate-chu-yoko.ts       # 縦中横（ブロック分割・成分数カウント・採否判定。ORT非依存、認識器は注入）
 │   ├── types/
 │   │   ├── ai.ts                  # AI関連の型定義
 │   │   └── model-config.ts        # OCRモデル構成の型定義（認識言語・数式認識）
 │   └── ...                   # OCR処理、hooks、utils等
 ├── src-tauri/
-│   ├── src/lib.rs                 # Rust commands（fs/Ollama/SRU/PDF取得/JSONL出力/フォルダ削除）
+│   ├── src/lib.rs                 # Rust commands（fs/Ollama/SRU/PDF取得/JSONL出力/フォルダ削除）。book_id・stage名・PDFファイル名は validate_path_id で英数字・_・- のみ許可
 │   ├── Cargo.toml                 # tauri + reqwest + tauri-plugin-dialog
 │   ├── capabilities/default.json  # dialog:allow-open 権限
 │   └── resources/models/          # ONNXモデル実体（public/models/ はシンボリックリンク）
@@ -180,6 +193,10 @@ ISBN入力（単体 / CSV一括）
     - 856選別（$3=Inhaltsverzeichnis + $q=PDF）→ 目次PDF URL
     - AVA所蔵チェック（holdingFilterField/Value）→ MMS ID
   → PDF取得（Rust: download_pdf → inbox/）
+  → PDF読み込み失敗の扱い（src/pipeline/pdfLoadError.ts classifyPdfLoadError）: 破損（InvalidPDFException）・
+    ページ0枚・ファイル欠損は書籍を status 'error' にし、理由を manifest.json の error_reason に保存
+    （set_book_status の reason 引数。error 以外へ遷移すると消える）。一時的な失敗はログ表示のみ。
+    error の書籍は「OCR → LLM処理（再試行）」で再実行可能
   → OCR（InboxView.processBook: pdfToProcessedImages scale=2.0 → DEIM+PARSeq）
   → LLM構造化（src/ai/toc-structuring.ts）
     - 非TOCページ事前除外（…数字パターン or 200文字超のページのみ送信）
@@ -199,22 +216,29 @@ ISBN入力（単体 / CSV一括）
   → 埋め込み（bge-m3: チャンクレベル + 書籍レベル）
   → JSONL出力（books.jsonl + entries.jsonl、出力先設定可。book_id / entry.id をキーに upsert するため
     再承認しても行が重複しない）
+    - entries.jsonl の heading_text / contributor は出力時に異体字包摂（旧字体・異体字→新字体）を適用した値。
+      原文は heading_text_original / contributor_original（null 可）に残す（writer.ts buildOutputEntries で
+      書き出し時に変換。review.json / draft.json / ReviewView は原文のまま。raw_ocr_text は変換しない）
+    - チャンク埋め込みの入力（embeddings.ts buildEmbedText）は親見出し・見出し・著者を新字体にする
+      （書籍タイトルはそのまま）。books.jsonl は変換しない
   → JSONL再出力（任意・手動: 1冊単位はReviewViewの「JSONL再出力（埋め込み付き）」ボタン、出力済みの書籍を編集後に
     承認フローを経ずbooks.jsonl/entries.jsonlへ反映。review/done画面から実行可能。複数冊まとめてはInboxViewで
     承認済み/出力済み書籍を複数選択→「選択をJSONL一括再出力（埋め込み付き）」ボタン。Ollama埋め込みがボトルネックの
     ため書籍は並列処理せず1冊ずつ逐次処理し、「中断」ボタンで書籍と書籍の間だけ安全に停止できる。埋め込み失敗は
     致命的にせずその書籍のみexported_no_embedにして続行する。upsertのため繰り返し実行しても重複しない。
     ログファイルは書かず、結果パネル表示のみ）
-  → 目次PDF出力（任意・手動: ReviewViewの「PDF出力」ボタン、1書籍1PDF、ファイル名はMMS ID。承認前後どちらの画面からも実行可能）
+  → 目次PDF出力（任意・手動: ReviewViewの「PDF出力」ボタン、1書籍1PDF、ファイル名はMMS ID。承認前後どちらの画面からも実行可能。見出し・著者名は新字体に変換、書籍タイトルは変換しない）
   → CiNii JSON出力（任意・手動: ReviewViewの「CiNii JSON出力」ボタン、対象は review.json のみ。toc[].seqは
-    削除による欠番を詰め直した1始まりの表示用連番で、内部のseq/idキーとは独立）
+    削除による欠番を詰め直した1始まりの表示用連番で、内部のseq/idキーとは独立。toc の見出し・著者名は新字体に変換、書誌情報のタイトル等は変換しない）
   → CiNii JSON一括出力（任意・手動: InboxViewで承認済み/出力済み書籍を複数選択 →「選択をCiNii JSON一括出力」ボタン、
     1つのJSON配列ファイルにまとめて出力。既知NCIDはcinii_books.jsonlから再利用しCiNii照会をスキップ）
 
 データパス（macOS）:
   ~/Library/Application Support/com.nobu.ndltococr/data/
     inbox/     # ダウンロードした目次PDF
-    work/{mmsId}/  # manifest.json / ocr.json / draft.json / sru_meta.json / review.json
+    work/{mmsId}/  # manifest.json / ocr.json / ocr_meta.json / draft.json / sru_meta.json / review.json
+                   # ocr_meta.json = {ocr_model_version, ocr_at}。OCR実行時に保存（再OCRで上書き）。books.jsonl の
+                   # ocr_model_version はここから読み、無ければ "1.0.0"（v0.20.0 より前にOCRした書籍）
     output/    # books.jsonl / entries.jsonl（設定で変更可）
       toc_pdf/{mmsId}.pdf  # 目次PDF（見出し・著者名、ページ番号なし）
       cinii_books.jsonl    # CiNii ID付き目次JSONL（埋め込みなし、1書籍1行、単体出力+一括出力の新規照会分がupsertされる）
@@ -230,17 +254,21 @@ ISBN入力（単体 / CSV一括）
   → imageLoader / pdfLoader → ImageData
   → Web Worker
     1. DEIMv2 レイアウト検出 → テキスト行矩形 + 文字数カテゴリ
-    2. カスケード文字認識（PARSeq × 3モデル）
-       - charCountCategory=3 → PARSeq-30
-       - charCountCategory=2 → PARSeq-50
-       - その他             → PARSeq-100
+       - 信頼度 > 0.25、矩形を [0, max(幅,高さ)] にクリップ、同一クラスで交差/小さい方の面積 ≥ 0.9 の矩形は小さい方を除外
+       - 行（line_*）はクラス非依存の IoU NMS（しきい値0.2）を維持（上流 v2 は iou_threshold を使っていないが、line_main/line_title の二重検出を防ぐため）
+    2. カスケード文字認識（PARSeq × 3モデル、NDLOCR-Lite v2.0.0 準拠）
+       - charCountCategory=3 → PARSeq-30（結果≥25文字 → PARSeq-50）
+       - charCountCategory=2 → PARSeq-50（結果≥45文字 → PARSeq-100）
+       - その他             → PARSeq-100（結果≥98文字かつ横長なら左右半分に分けて認識し連結）
+       - 前処理: 90度回転は h > w*0.8、BGR順、x/127.5-1。デコード: argmax→0で打ち切り→charList[i-1]（重複除去しない）
+       - 縦書き行（h > w）は常に縦中横の再認識（再認識の方が長い場合のみ採用。設定なし）
     3. 読み順ソート（縦書き右→左）
   → メインスレッド → 結果表示 + IndexedDB保存
 ```
 
 ## 開発フェーズ（現在の状態）
 
-**OCRタブ（Netlify / Webアプリ）:**
+**OCRタブ（Netlify / Webアプリ。現在UI未マウント）:**
 - [x] Phase 1: フォーク＆セットアップ
 - [x] Phase 2: レイアウト改修（SplitView、TextEditor、ズーム/パン）
 - [x] Phase 3: AI接続機能（Direct API / MCP Server、設定パネル拡張）
@@ -264,11 +292,14 @@ ISBN入力（単体 / CSV一括）
 - [x] CiNii JSON一括出力（InboxViewで複数書籍選択 → 1つのJSON配列ファイル、既知NCIDはcinii_books.jsonlから再利用）
 - [x] 出力済み書籍の再編集対応（review.json優先読み込み・編集の自動保存がreview.jsonにも波及・「JSONL未再出力」バッジ・「JSONL再出力（埋め込み付き）」ボタン）
 - [x] JSONL一括再出力（InboxViewで複数書籍選択 → books.jsonl/entries.jsonlを埋め込み付きでupsert。CiNii一括出力と選択セット共有、逐次処理・書籍間中断対応、ログファイルなし）
+- [x] NDLOCR-Lite v2.0.0 への更新（モデル差し替え・前後処理・カスケード・縦中横・異体字包摂。v0.20.0）
 - [ ] LLMプロンプト品質改善（qwen2.5系での構造化精度、保留中）
 
 ## UI設計仕様
 
 ### メイン画面レイアウト
+
+> 以降のメイン画面・設定パネル・AI校正フローの仕様は OCRタブ（`src/App.tsx`）のもので、現在UI未マウント（`main.tsx` は InboxView / ReviewView / CreditsView のみ描画）。
 
 ```
 ┌─────────────────────────────────────────────────────────────────┐
@@ -445,6 +476,14 @@ Cross-Origin-Embedder-Policy: require-corp
 
 `/config/NDLMoji.yaml`（文字認識用の文字セット定義）は `src/worker/text-recognizer.ts` のモジュールレベルでキャッシュしている。同一Worker内では初回のみfetchし、複数の `TextRecognizer` インスタンス間で共有する。これはインスタンスごとにfetchしていた際に毎秒10回以上のポーリングが発生し、Netlifyの帯域を圧迫した問題への対処である。新たに `TextRecognizer` を利用するコードを追加する場合も、この仕組みを維持すること。
 
+### NDLOCR-Lite v2.0.0 準拠の注意（v0.20.0〜）
+
+- 日本語モデルの前処理・デコード・カスケード・縦中横は上流 v2 の Python 実装（`parseq.py` / `deim.py` / `ocr.py` の `process_cascade` / `tcy_wrapper.py`）と揃えてある。挙動を変える場合は上流との差を意識すること
+- `public/config/NDLmoji.yaml` は上流と同内容だが、サロゲートペアになる4文字を `〓` に置換している。JS の `split('')` でインデックスがずれないようにするためで、charset の長さ（7141）を保つこと
+- 縦中横・カスケード・レイアウト後処理・異体字包摂は ORT / Canvas に依存しない純粋関数に切り出してユニットテストしている（`src/__tests__/`）。認識器は `TcyLineReader` / `TierReader` として注入する
+- 縦中横は設定なしで常に ON（`TextRecognizer.recognizeLine` が日本語モデルで常に `readWithTateChuYoko` を通す。縦長でない行は元の読み取りと同じ）。旧版が `localStorage` の `ndlocrlite_model_config` に保存した `tateChuYoko` キーは読み込み時に無視する
+- 異体字包摂は出力時のみ。変換箇所は `writer.ts buildOutputEntries`（entries.jsonl）、`ciniiExport.ts toCiniiTocEntry`（CiNii JSON 単体・一括共通）、`tocPdf.ts prepareTocPdfEntries`（目次PDF）、`embeddings.ts buildEmbedText`（チャンク埋め込み）。SRU 由来の書誌情報（書籍タイトル等）と books.jsonl は変換しない。CiNii 一括出力は既知 NCID を再利用しても toc は毎回 review.json から作り直して変換する
+
 ### コーディング規約
 
 - 言語: TypeScript（strict mode）
@@ -478,6 +517,7 @@ Cross-Origin-Embedder-Policy: require-corp
 - Web移植ベースコード: ndlocrlite-web（橋本雄太氏）
 - UI拡張機能（ダークモード、画像前処理、多言語UI等）: 宮川創氏（筑波大学）、MIT License
 - 目次PDF出力用フォント: IPAexゴシック（IPA、IPAフォントライセンスv1.0）— `public/fonts/`
+- 異体字包摂の変換表（`src/config/character_inclusion_mapping.csv`）: NDLOCR-Lite v2.0.0 同梱。出典は国立国会図書館 tugidigi-web（ndl-lab/tugidigi-web）の `jd_book.json`（CC BY 4.0 の NDLOCR-Lite の一部として帰属表示を維持）
 - 帰属表示を必ず維持すること
 
 ## 上流リポジトリ

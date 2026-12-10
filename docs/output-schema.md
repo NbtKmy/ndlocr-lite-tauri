@@ -18,7 +18,8 @@ data/output/
 
 `toc_pdf/{book_id}.pdf` はDB投入用JSONLとは独立した補助出力（ReviewViewから手動生成）。
 見出し（階層インデント）と各節の著者名（`contributor`、ある場合のみ）を1書籍1PDFにまとめたもので、
-ページ番号は含まない。books.jsonl / entries.jsonl のスキーマには影響しない。
+ページ番号は含まない。見出し・著者名は異体字包摂（旧字体・異体字→新字体）を適用した文字列
+（書籍タイトルは SRU の値のまま）。books.jsonl / entries.jsonl のスキーマには影響しない。
 
 `cinii_books.jsonl` / `cinii_export.log` も同様に独立した補助出力（ReviewViewから手動生成）。
 埋め込みを含まない軽量な受け渡し用データで、books.jsonl / entries.jsonl のスキーマには影響しない。
@@ -62,7 +63,8 @@ CiNii JSON一括出力とチェックボックス選択を共有）。どちら�
   "holding_status": "string|null",
   "source": "string",
   "page_count": 12,               // 目次PDFのページ数
-  "ocr_model_version": "1.0.0",   // NDL OCRモデルバージョン
+  "ocr_model_version": "2.0.0",   // その書籍の目次をOCRした NDLOCR-Lite モデルの版。OCR実行時に work/{mmsId}/ocr_meta.json へ記録した値を使う。
+                                  // v0.20.0 以降にOCRした書籍は "2.0.0"、それ以前にOCRした書籍（ocr_meta.json なし）は再出力しても "1.0.0" のまま
   "llm_model": "string",          // 校正・構造化に使用したOllamaモデル名
   "embed_model": "bge-m3",        // 埋め込みモデル名
   "embed_dim": 1024,              // 埋め込み次元数
@@ -82,9 +84,11 @@ CiNii JSON一括出力とチェックボックス選択を共有）。どちら�
   "book_id": "string",          // 書籍ID（books.jsonl の book_id と一致）
   "seq": 7,                     // エントリ通し番号（1始まり）
   "level": 2,                   // 階層（1=部, 2=章, 3=節, 4=項）
-  "heading_text": "string",     // 校正・確定済み見出しテキスト（主検索キー）
+  "heading_text": "string",     // 校正・確定済み見出しテキストに異体字包摂（旧字体・異体字→新字体）を適用したもの（検索キー推奨。v0.20.0〜）
+  "heading_text_original": "string",    // 異体字包摂前の見出し原文（レビューで確定した字体のまま。表示・監査用。v0.20.0〜）
   "page_number": 23,            // 開始ページ番号（不明時はnull）
-  "contributor": "string|null", // 章の著者名（なければnull）
+  "contributor": "string|null", // 章の著者名に異体字包摂を適用したもの（なければnull）
+  "contributor_original": "string|null", // 異体字包摂前の著者名原文（contributor が null なら null。v0.20.0〜）
   "raw_ocr_text": "string",     // 生OCRテキスト（監査用、空のこともある）
   "source_page_index": 2,       // 元PDFの何ページ目（0始まり）
   "confidence": 0.87,           // OCR信頼度推定値
@@ -93,6 +97,23 @@ CiNii JSON一括出力とチェックボックス選択を共有）。どちら�
   "embedding": [/* 1024 floats, 省略可 */]  // bge-m3 埋め込み。埋め込み失敗時は欠損
 }
 ```
+
+### 異体字包摂（新字体への変換と `*_original` フィールド）について（v0.20.0〜）
+
+JSONL 書き出し時に、`heading_text` / `contributor` へ異体字包摂（旧字体・異体字→新字体）を適用する。
+変換前の原文は `heading_text_original` / `contributor_original` に残す。変換は出力時だけで、
+`review.json` / `draft.json` などの作業ファイルとレビュー画面は原文のまま（再出力のたびに作業ファイルの原文から再計算される）。
+`raw_ocr_text` は OCR の生テキストのままで変換しない。
+変換表は NDLOCR-Lite v2.0.0 同梱の `character_inclusion_mapping.csv`（出典: 国立国会図書館 tugidigi-web の
+`jd_book.json` char filter、`src/config/character_inclusion_mapping.csv`）。2文字以上の変換元を長い一致優先で
+置換したのち、1文字の変換元を置換する。チャンク埋め込みの入力（書籍タイトル / 親見出し / 見出し / 著者）も、
+書籍タイトルを除いて新字体の文字列から作られる。`books.jsonl` は変換しない（`ocr_model_version` は上記のとおり
+書籍ごとのOCR時点の版になった）。CiNii 出力（`cinii_books.jsonl` / `cinii_batch_*.json`）の `toc[]` の
+見出し・著者名も新字体に変換する（下記）。
+
+**DB 取り込み時の注意:** v0.19.x 以前に出力した行は `heading_text` が原文（旧字体のまま）で、`*_original` フィールドも無い。
+取り込み側は `*_original` の欠損を許容するか、JSONL 再出力（InboxView の一括再出力）で更新すること。
+同じ DB に新旧の行が混在すると `heading_text` の字体が揃わず検索がずれるため、再出力で揃えることを推奨する。
 
 ## cinii_books.jsonl（補助出力・DB取り込み対象外）
 
@@ -104,7 +125,7 @@ CiNii JSON一括出力とチェックボックス選択を共有）。どちら�
 {
   "book_id": "991234567890",          // MMS ID（upsertキー）
   "cinii_ncid": "BB08395220",         // CiNii Books ID
-  "title": "string|null",             // SRU: titleOriginal ?? titleRomanized
+  "title": "string|null",             // SRU: titleOriginal ?? titleRomanized（書誌情報のため新字体変換しない）
   "pub_year": "string|null",          // MARC由来の文字列（"c2026","[2026]"等あり得る）
   "isbn": ["9784167137113"],          // SRUから取得後に正規化済み（ハイフン・末尾の付記は除去済み）
   "exported_at": "2026-09-09T20:52:26+09:00",  // cinii_export.log の行頭と同一値
@@ -112,9 +133,9 @@ CiNii JSON一括出力とチェックボックス選択を共有）。どちら�
     {
       "seq": 1,
       "level": 1,
-      "heading_text": "第一章 転居",
+      "heading_text": "第一章 転居",   // 異体字包摂後（新字体）の見出し
       "page_number": 5,               // 開始ページ番号（不明時はnull）
-      "contributor": null             // 章の著者名（なければnull）
+      "contributor": null             // 章の著者名（新字体。なければnull）
     }
   ]
 }
@@ -125,7 +146,9 @@ CiNii JSON一括出力とチェックボックス選択を共有）。どちら�
 エントリを削除すると内部 `seq` には欠番ができるが（例: 2,3,6,8。`EntryEditor.remove()` は詰め直しをしない）、
 CiNii出力（単体・一括共通、`buildCiniiRecord()`）では常に 1,2,3,4 のように詰まった連番として出力する。
 
-出力対象は `work/{mmsId}/review.json` の内容。承認時（「承認 → 出力」）に確定するほか、出力済みの書籍を
+出力対象は `work/{mmsId}/review.json` の内容。`toc[].heading_text` / `contributor` は出力時に異体字包摂
+（旧字体・異体字→新字体）を適用する（`review.json` 自体は原文のまま。一括出力で既知 NCID を再利用する場合も
+`toc` は毎回 `review.json` から作り直して変換する）。承認時（「承認 → 出力」）に確定するほか、出力済みの書籍を
 ReviewViewで開き直して編集した場合も自動保存のたびに `review.json` が更新されるため、CiNii出力・一括出力は
 常にその時点の最新内容を参照する。CiNii Books ID が取得できなかった書籍（ISBNなし・ヒット0件・API失敗）は
 このファイルに出力されず、`cinii_export.log` にのみ記録される。

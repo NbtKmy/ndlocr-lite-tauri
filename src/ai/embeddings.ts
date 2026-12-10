@@ -6,6 +6,7 @@
 import { pipeline } from '../pipeline/api'
 import type { TocEntry } from '../pipeline/types'
 import type { SruMetadata } from './sru-client'
+import { applyCharacterInclusion } from '../utils/characterInclusion'
 
 const DEFAULT_EMBED_MODEL = 'bge-m3:latest'
 const DEFAULT_EMBED_DIM = 1024
@@ -14,8 +15,10 @@ const DEFAULT_EMBED_DIM = 1024
  * エントリのテキストを埋め込み用に組み立てる。
  * 「書籍タイトル / 親見出し / 見出しタイトル」の形式で
  * コンテキストを持たせることで検索精度を上げる。
+ * 見出し・著者・親見出しは異体字包摂（旧字体・異体字 → 新字体）で正規化した形を使う
+ * （書籍タイトルは SRU の書誌情報なのでそのまま）。parentHeadings には原文の見出しを保持する。
  */
-function buildEmbedText(
+export function buildEmbedText(
   entry: TocEntry,
   bookTitle: string | null,
   parentHeadings: Map<number, string>
@@ -25,10 +28,10 @@ function buildEmbedText(
   // level-1 の親見出しがあれば付加
   for (let lvl = 1; lvl < entry.level; lvl++) {
     const parent = parentHeadings.get(lvl)
-    if (parent) parts.push(parent)
+    if (parent) parts.push(applyCharacterInclusion(parent))
   }
-  parts.push(entry.heading_text)
-  if (entry.contributor) parts.push(entry.contributor)
+  parts.push(applyCharacterInclusion(entry.heading_text))
+  if (entry.contributor) parts.push(applyCharacterInclusion(entry.contributor))
   return parts.join(' / ')
 }
 

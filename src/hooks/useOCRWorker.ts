@@ -6,6 +6,7 @@ import { loadDocumentLanguage, getRecognitionLanguage } from '../types/model-con
 import type { RecognitionLanguage } from '../types/model-config'
 import { imageDataToDataUrl } from '../utils/imageLoader'
 import { ReadingOrderProcessor } from '../worker/reading-order'
+import { JAPANESE_MODEL_FILES } from '../worker/model-files'
 import { getModelBaseUrl } from '../utils/modelPath'
 import { invoke } from '@tauri-apps/api/core'
 // ?worker import → Vite が recognition.worker.ts を独立バンドルして Worker コンストラクタを返す
@@ -15,12 +16,7 @@ import RecognitionWorkerFactory from '../worker/recognition.worker.ts?worker'
 const isTauriProduction = () =>
   !import.meta.env.DEV && typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window
 
-const JAPANESE_MODELS: Record<string, string> = {
-  layout:       'deim-s-1024x1024.onnx',
-  recognition30:  'parseq-ndl-30.onnx',
-  recognition50:  'parseq-ndl-50.onnx',
-  recognition100: 'parseq-ndl-100.onnx',
-}
+const JAPANESE_MODELS: Record<string, string> = JAPANESE_MODEL_FILES
 
 async function loadModelBuffersViaIpc(): Promise<Record<string, ArrayBuffer>> {
   const entries = await Promise.all(

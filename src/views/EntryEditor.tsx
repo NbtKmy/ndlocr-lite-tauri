@@ -1,5 +1,7 @@
-import { useState, useEffect, useCallback } from 'react'
+import { useState, useEffect, useCallback, useRef } from 'react'
 import type { ReviewedEntry } from '../pipeline/types'
+import { insertEntry } from './entryInsert'
+import type { InsertPosition } from './entryInsert'
 
 interface EntryEditorProps {
   entries: ReviewedEntry[]
@@ -47,6 +49,10 @@ function markdownToEntries(md: string, prevEntries: ReviewedEntry[]): ReviewedEn
 
 export function EntryEditor({ entries, onChange, filterPageIdx }: EntryEditorProps) {
   const [editingSeq, setEditingSeq] = useState<number | null>(null)
+  // 最後にクリック（編集）した行。✓ で編集を終えても残り、「選択行の上/下に追加」の基準になる
+  const [selectedSeq, setSelectedSeq] = useState<number | null>(null)
+  const [addMenuOpen, setAddMenuOpen] = useState(false)
+  const addMenuRef = useRef<HTMLDivElement>(null)
   const [viewMode, setViewMode] = useState<'table' | 'markdown'>('table')
   const [markdownText, setMarkdownText] = useState('')
   const [showAllPages, setShowAllPages] = useState(false)
@@ -55,7 +61,23 @@ export function EntryEditor({ entries, onChange, filterPageIdx }: EntryEditorPro
   useEffect(() => {
     setShowAllPages(false)
     setEditingSeq(null)
+    setSelectedSeq(null)
   }, [filterPageIdx])
+
+  // 編集を始めた行を選択行にする
+  useEffect(() => {
+    if (editingSeq !== null) setSelectedSeq(editingSeq)
+  }, [editingSeq])
+
+  // 追加メニューの外側をクリックしたら閉じる
+  useEffect(() => {
+    if (!addMenuOpen) return
+    const onDocClick = (e: MouseEvent) => {
+      if (addMenuRef.current && !addMenuRef.current.contains(e.target as Node)) setAddMenuOpen(false)
+    }
+    document.addEventListener('mousedown', onDocClick)
+    return () => document.removeEventListener('mousedown', onDocClick)
+  }, [addMenuOpen])
 
   // フィルタリング
   const pageEntries = filterPageIdx !== undefined
@@ -70,24 +92,18 @@ export function EntryEditor({ entries, onChange, filterPageIdx }: EntryEditorPro
 
   const remove = (seq: number) => {
     onChange(entries.filter(e => e.seq !== seq))
+    if (selectedSeq === seq) setSelectedSeq(null)
   }
 
-  const addEntry = () => {
-    const maxSeq = entries.reduce((m, e) => Math.max(m, e.seq), 0)
-    const newEntry: ReviewedEntry = {
-      seq: maxSeq + 1,
-      level: 2,
-      heading_text: '',
-      page_number: null,
-      contributor: null,
-      raw_ocr_text: '',
-      source_page_index: filterPageIdx ?? 0,
-      confidence: 1.0,
-      reviewed: true,
-      edited: true,
-    }
-    onChange([...entries, newEntry])
-    setEditingSeq(newEntry.seq)
+  // 選択行が現在の表示（ページ絞り込み）に含まれるときだけ「上/下に追加」を有効にする
+  const hasSelection = selectedSeq !== null && visibleEntries.some(e => e.seq === selectedSeq)
+
+  const addEntry = (position: InsertPosition) => {
+    const result = insertEntry(entries, position, hasSelection ? selectedSeq : null, filterPageIdx)
+    onChange(result.entries)
+    setEditingSeq(result.newSeq)
+    setSelectedSeq(result.newSeq)
+    setAddMenuOpen(false)
   }
 
   const enterMarkdown = useCallback(() => {
@@ -141,7 +157,24 @@ export function EntryEditor({ entries, onChange, filterPageIdx }: EntryEditorPro
         <div className="entry-editor-controls">
           {viewMode === 'table' ? (
             <>
-              <button className="btn-small" onClick={addEntry}>＋ 追加</button>
+              <div className="entry-add-menu-wrap" ref={addMenuRef}>
+                <button className="btn-small" onClick={() => setAddMenuOpen(v => !v)} aria-expanded={addMenuOpen}>
+                  ＋ 追加 ▾
+                </button>
+                {addMenuOpen && (
+                  <div className="entry-add-menu" role="menu">
+                    <button role="menuitem" disabled={!hasSelection} onClick={() => addEntry('above')}
+                      title={hasSelection ? undefined : '行をクリックして選択してください'}>
+                      選択行の上に追加
+                    </button>
+                    <button role="menuitem" disabled={!hasSelection} onClick={() => addEntry('below')}
+                      title={hasSelection ? undefined : '行をクリックして選択してください'}>
+                      選択行の下に追加
+                    </button>
+                    <button role="menuitem" onClick={() => addEntry('end')}>最下部に追加</button>
+                  </div>
+                )}
+              </div>
               <button className="btn-small btn-md-toggle" onClick={enterMarkdown} title="Markdown形式で階層を編集">
                 Markdown編集
               </button>
@@ -230,7 +263,7 @@ export function EntryEditor({ entries, onChange, filterPageIdx }: EntryEditorPro
               // ── 表示行 ──────────────────────────────────────────────────────
               <div
                 key={entry.seq}
-                className={`entry-row entry-row-level-${entry.level} ${entry.edited ? 'edited' : ''}`}
+                className={`entry-row entry-row-level-${entry.level} ${entry.edited ? 'edited' : ''} ${selectedSeq === entry.seq ? 'entry-row-selected' : ''}`}
                 onClick={() => setEditingSeq(entry.seq)}
                 title="クリックして編集 / Enter で次へ / Escape でキャンセル"
               >

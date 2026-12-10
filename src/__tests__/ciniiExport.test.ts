@@ -434,6 +434,21 @@ describe('exportCiniiBook', () => {
     expect(record.toc.map(t => t.heading_text)).toEqual(['見出し2', '見出し3', '見出し6', '見出し8'])
   })
 
+  it('toc の見出し・著者は新字体に変換し、書誌情報の title は変換しない', async () => {
+    const old: ReviewedEntry[] = [{ ...entry(1), heading_text: '國體の本義', contributor: '澤田 廣' }]
+    readStage.mockResolvedValue(old)
+    lookup.mockResolvedValue({ ncid: 'BB08395220', hits: 1, queriedIsbns: ['9784167137113'] })
+
+    await exportCiniiBook('991234567890', { ...META, titleOriginal: '舊體の書' }, FIXED)
+
+    const record = upsert.mock.calls[0][2][0] as CiniiBookRecord
+    expect(record.toc[0].heading_text).toBe('国体の本義')
+    expect(record.toc[0].contributor).toBe('沢田 広')
+    expect(record.title).toBe('舊體の書')
+    // review.json の内容は変更しない
+    expect(old[0].heading_text).toBe('國體の本義')
+  })
+
   it('buildCiniiRecordはentries配列を変更しない（非破壊）', async () => {
     const gapped: ReviewedEntry[] = [2, 3, 6, 8].map(seq => entry(seq))
     const snapshot = gapped.map(e => ({ ...e }))

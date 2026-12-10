@@ -7,6 +7,14 @@ import * as yaml from 'js-yaml'
 import type * as OrtType from 'onnxruntime-web'
 import { ort, createSession } from './onnx-config'
 import type { TextRegion } from '../types/ocr'
+import { JA_REC_INPUT_SHAPES } from './model-files'
+import {
+  decodeJapaneseLogits,
+  meanConfidence,
+  removeAsciiSpacesAroundJapanesePunctuation,
+} from './parseq-decode'
+import { readWithTateChuYoko } from './tate-chu-yoko'
+import type { RawImage, TcyReadResult } from './tate-chu-yoko'
 
 interface RecognizerConfig {
   inputShape: [number, number, number, number]
@@ -60,7 +68,7 @@ export class TextRecognizer {
   constructor(inputShape?: [number, number, number, number], european = false) {
     this.isEuropean = european
     this.config = {
-      inputShape: inputShape ?? (european ? [1, 3, 32, 128] : [1, 3, 16, 384]),
+      inputShape: inputShape ?? (european ? [1, 3, 32, 128] : [...JA_REC_INPUT_SHAPES.rec50]),
       charList: [],
       maxLength: 25,
       normalization: european ? 'custom' : 'symmetric',
@@ -99,7 +107,6 @@ export class TextRecognizer {
 
     if (yamlConfig?.text_recognition) {
       const textConfig = yamlConfig.text_recognition as Record<string, unknown>
-      if (textConfig.input_shape) this.config.inputShape = textConfig.input_shape as [number, number, number, number]
       if (textConfig.max_length) this.config.maxLength = textConfig.max_length as number
     }
 
@@ -116,20 +123,52 @@ export class TextRecognizer {
   }
 
   async recognizeCropped(croppedImageData: ImageData): Promise<RecognitionResult> {
+    return this.recognizeLine(croppedImageData)
+  }
+
+  /**
+   * 1行分の認識。
+   * 日本語モデルでは縦書き行（h > w）に常に縦中横の再認識を行う（採用は再認識の方が長い場合のみ）。
+   * 欧米諸語モデルには縦中横の処理はない。
+   */
+  async recognizeLine(img: RawImage): Promise<RecognitionResult> {
     if (!this.initialized || !this.session) {
       throw new Error('Text recognizer not initialized')
     }
 
     try {
-      const inputTensor = this.preprocess(croppedImageData)
-      const output = await this.session.run({
-        [this.session.inputNames[0]]: inputTensor,
+      if (this.isEuropean) {
+        const inputTensor = this.preprocess(img, true)
+        const output = await this.session.run({ [this.session.inputNames[0]]: inputTensor })
+        return this.decodeOutput(output)
+      }
+
+      const read: TcyReadResult = await readWithTateChuYoko(img, {
+        readWithConfidence: (i, rotate) => this.readWithConfidence(i, rotate),
       })
-      return this.decodeOutput(output)
+      return {
+        text: removeAsciiSpacesAroundJapanesePunctuation(read.text).trim(),
+        confidence: meanConfidence(read.confidences),
+      }
     } catch (error) {
       console.error('Text recognition failed:', error)
       return { text: '', confidence: 0.0 }
     }
+  }
+
+  /**
+   * 日本語モデルの読み取り（後処理前の生テキストと文字ごとの信頼度）。
+   * rotate=false のときは縦長画像でも回転せずに入力サイズへリサイズする（縦中横ブロック用）。
+   */
+  async readWithConfidence(img: RawImage, rotate: boolean): Promise<TcyReadResult> {
+    if (!this.session) throw new Error('Text recognizer not initialized')
+    if (img.width === 0 || img.height === 0) return { text: '', confidences: [] }
+    const inputTensor = this.preprocess(img, rotate)
+    const output = await this.session.run({ [this.session.inputNames[0]]: inputTensor })
+    const outputName = this.session.outputNames[0]
+    const out = output[outputName]
+    const [, seqLength, vocabSize] = out.dims
+    return decodeJapaneseLogits(out.data as Float32Array, seqLength, vocabSize, this.config.charList)
   }
 
   static cropImageData(imageData: ImageData, region: TextRegion): ImageData {
@@ -158,16 +197,21 @@ export class TextRecognizer {
     })
   }
 
-  private preprocess(imageData: ImageData): OrtType.Tensor {
+  private preprocess(img: RawImage, rotate: boolean): OrtType.Tensor {
+    const imageData = img instanceof ImageData
+      ? img
+      : new ImageData(new Uint8ClampedArray(img.data), img.width, img.height)
     const [, channels, height, width] = this.config.inputShape
     const imgWidth = imageData.width
     const imgHeight = imageData.height
 
-    // 縦長画像は90度回転（反時計回り）
+    // 回転条件: 日本語は上流 v2 に合わせて h > w*0.8（正方形に近い行も回転して横書きとして読む）、
+    // 欧米諸語は従来どおり h > w。回転は反時計回り90度
+    const needRotate = rotate && (this.isEuropean ? imgHeight > imgWidth : imgHeight > imgWidth * 0.8)
     const canvas = new OffscreenCanvas(1, 1)
     const ctx = canvas.getContext('2d')!
 
-    if (imgHeight > imgWidth) {
+    if (needRotate) {
       canvas.width = imgHeight
       canvas.height = imgWidth
       ctx.translate(canvas.width / 2, canvas.height / 2)
@@ -194,17 +238,21 @@ export class TextRecognizer {
     // Float32Array: NCHW形式の正規化
     const tensorData = new Float32Array(channels * height * width)
     const { normalization, mean, std } = this.config
+    // 日本語モデルは上流（PIL/OpenCV で RGB → [:, :, ::-1]）と同じく BGR 順でチャンネルを並べる。
+    // 欧米諸語モデルは従来どおり RGB 順
+    const bgr = !this.isEuropean
     for (let h = 0; h < height; h++) {
       for (let w = 0; w < width; w++) {
         const pixelOffset = (h * width + w) * 4
         for (let c = 0; c < channels; c++) {
-          const value = data[pixelOffset + c] / 255.0
+          const src = bgr ? 2 - c : c
+          const raw = data[pixelOffset + src]
           if (normalization === 'custom' && mean && std) {
             // 欧米諸語: (value - mean) / std
-            tensorData[c * height * width + h * width + w] = (value - mean[c]) / std[c]
+            tensorData[c * height * width + h * width + w] = (raw / 255.0 - mean[c]) / std[c]
           } else {
-            // 日本語: [-1, 1] symmetric normalization
-            tensorData[c * height * width + h * width + w] = 2.0 * (value - 0.5)
+            // 日本語: x / 127.5 - 1（[-1, 1] の対称正規化）
+            tensorData[c * height * width + h * width + w] = raw / 127.5 - 1.0
           }
         }
       }
@@ -213,6 +261,7 @@ export class TextRecognizer {
     return new ort.Tensor('float32', tensorData, this.config.inputShape)
   }
 
+  /** 欧米諸語モデル専用のデコード（日本語モデルは readWithConfidence / decodeJapaneseLogits を使う） */
   private decodeOutput(
     outputs: Record<string, OrtType.Tensor>
   ): RecognitionResult {
@@ -245,23 +294,6 @@ export class TextRecognizer {
           }
           charConfidences.push(1.0 / sumExp)
           resultClassIds.push(maxIndex)
-        }
-      } else {
-        // 日本語: NDL PARSeq — <eos>=0, <s>=1, </s>=2, <pad>=3, then vocab
-        for (let i = 0; i < seqLength; i++) {
-          const scores = logits.slice(i * vocabSize, (i + 1) * vocabSize)
-          const maxScore = Math.max(...scores)
-          const maxIndex = scores.indexOf(maxScore)
-
-          if (maxIndex === 0) break // <eos>
-          if (maxIndex < 4) continue // skip special tokens
-
-          let sumExp = 0
-          for (let j = 0; j < vocabSize; j++) {
-            sumExp += Math.exp(scores[j] - maxScore)
-          }
-          charConfidences.push(1.0 / sumExp)
-          resultClassIds.push(maxIndex - 1) // offset by 4 special tokens, but -1 because charset starts at index 3+1=4 mapped to charList[0]
         }
       }
 

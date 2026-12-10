@@ -15,8 +15,8 @@ export const pipeline = {
   getOrCreateBook: (bookId: string, sourcePdf: string) =>
     invoke<BookManifest>('get_or_create_book', { bookId, sourcePdf }),
 
-  setStatus: (bookId: string, status: BookStatus) =>
-    invoke<void>('set_book_status', { bookId, status }),
+  setStatus: (bookId: string, status: BookStatus, reason?: string) =>
+    invoke<void>('set_book_status', { bookId, status, reason: reason ?? null }),
 
   readStage: <T>(bookId: string, stage: string) =>
     invoke<T>('read_stage_json', { bookId, stage }),

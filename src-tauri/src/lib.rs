@@ -21,6 +21,8 @@ pub enum BookStatus {
     Approved,
     Exported,
     ExportedNoEmbed,
+    /// 再試行しても直らない失敗（目次PDFの破損・欠損など）。理由は error_reason に保存
+    Error,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -35,6 +37,8 @@ pub struct BookManifest {
     pub updated_at: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub resolve_fail_reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_reason: Option<String>,
 }
 
 // ─── ヘルパー ────────────────────────────────────────────────────────────────
@@ -46,8 +50,23 @@ fn data_dir(app: &AppHandle) -> PathBuf {
         .join("data")
 }
 
-fn work_dir(app: &AppHandle, book_id: &str) -> PathBuf {
-    data_dir(app).join("work").join(book_id)
+/// ファイルパスの1要素として使う識別子（book_id = MMS ID、stage 名）の検証。
+/// book_id は SRU 応答由来の外部入力なので、`../` 等でデータフォルダの外を指せないよう
+/// 英数字・`_`・`-` のみを許可する（MMS ID は数字のみ）
+fn validate_path_id(kind: &str, id: &str) -> Result<(), String> {
+    if !id.is_empty()
+        && id.len() <= 128
+        && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    {
+        Ok(())
+    } else {
+        Err(format!("Invalid {kind}: {id:?}"))
+    }
+}
+
+fn work_dir(app: &AppHandle, book_id: &str) -> Result<PathBuf, String> {
+    validate_path_id("book_id", book_id)?;
+    Ok(data_dir(app).join("work").join(book_id))
 }
 
 fn now_unix() -> String {
@@ -81,8 +100,40 @@ async fn list_inbox(app: AppHandle) -> Result<Vec<String>, String> {
     Ok(pdfs)
 }
 
+/// 処理キューの一覧表示用（manifest.json には書き込まない）。
+/// title / isbn は sru_meta.json から取り出した表示専用の値
+#[derive(Serialize)]
+struct BookListItem {
+    #[serde(flatten)]
+    manifest: BookManifest,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    title: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    isbn: Option<String>,
+}
+
+/// sru_meta.json から表示用のタイトル（titleOriginal → titleRomanized）と先頭の ISBN を取り出す。
+/// ファイルが無い・読めない場合は (None, None)
+fn read_display_meta(path: &std::path::Path) -> (Option<String>, Option<String>) {
+    let Ok(content) = fs::read_to_string(path) else { return (None, None) };
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(&content) else { return (None, None) };
+    let non_empty = |key: &str| {
+        v.get(key)
+            .and_then(|x| x.as_str())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+    };
+    let title = non_empty("titleOriginal").or_else(|| non_empty("titleRomanized"));
+    let isbn = v
+        .get("isbn")
+        .and_then(|x| x.as_array())
+        .and_then(|a| a.iter().filter_map(|x| x.as_str()).find(|s| !s.trim().is_empty()))
+        .map(|s| s.trim().to_string());
+    (title, isbn)
+}
+
 #[tauri::command]
-async fn list_books(app: AppHandle) -> Result<Vec<BookManifest>, String> {
+async fn list_books(app: AppHandle) -> Result<Vec<BookListItem>, String> {
     let work = data_dir(&app).join("work");
     fs::create_dir_all(&work).map_err(|e| e.to_string())?;
     let mut books = Vec::new();
@@ -92,13 +143,14 @@ async fn list_books(app: AppHandle) -> Result<Vec<BookManifest>, String> {
             if manifest_path.exists() {
                 if let Ok(content) = fs::read_to_string(&manifest_path) {
                     if let Ok(m) = serde_json::from_str::<BookManifest>(&content) {
-                        books.push(m);
+                        let (title, isbn) = read_display_meta(&entry.path().join("sru_meta.json"));
+                        books.push(BookListItem { manifest: m, title, isbn });
                     }
                 }
             }
         }
     }
-    books.sort_by(|a, b| a.created_at.cmp(&b.created_at));
+    books.sort_by(|a, b| a.manifest.created_at.cmp(&b.manifest.created_at));
     Ok(books)
 }
 
@@ -108,7 +160,7 @@ async fn get_or_create_book(
     book_id: String,
     source_pdf: String,
 ) -> Result<BookManifest, String> {
-    let dir = work_dir(&app, &book_id);
+    let dir = work_dir(&app, &book_id)?;
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let manifest_path = dir.join("manifest.json");
     if manifest_path.exists() {
@@ -125,6 +177,7 @@ async fn get_or_create_book(
         created_at: now_unix(),
         updated_at: now_unix(),
         resolve_fail_reason: None,
+        error_reason: None,
     };
     let json = serde_json::to_string_pretty(&manifest).map_err(|e| e.to_string())?;
     fs::write(&manifest_path, json).map_err(|e| e.to_string())?;
@@ -136,10 +189,13 @@ async fn set_book_status(
     app: AppHandle,
     book_id: String,
     status: BookStatus,
+    reason: Option<String>,
 ) -> Result<(), String> {
-    let path = work_dir(&app, &book_id).join("manifest.json");
+    let path = work_dir(&app, &book_id)?.join("manifest.json");
     let content = fs::read_to_string(&path).map_err(|e| e.to_string())?;
     let mut m: BookManifest = serde_json::from_str(&content).map_err(|e| e.to_string())?;
+    // error のときだけ理由を保存し、他のステータスへ移ったら消す
+    m.error_reason = if status == BookStatus::Error { reason } else { None };
     m.status = status;
     m.updated_at = now_unix();
     fs::write(&path, serde_json::to_string_pretty(&m).map_err(|e| e.to_string())?)
@@ -152,7 +208,8 @@ async fn read_stage_json(
     book_id: String,
     stage: String,
 ) -> Result<serde_json::Value, String> {
-    let path = work_dir(&app, &book_id).join(format!("{stage}.json"));
+    validate_path_id("stage", &stage)?;
+    let path = work_dir(&app, &book_id)?.join(format!("{stage}.json"));
     let content = fs::read_to_string(&path).map_err(|e| e.to_string())?;
     serde_json::from_str(&content).map_err(|e| e.to_string())
 }
@@ -164,7 +221,8 @@ async fn write_stage_json(
     stage: String,
     data: serde_json::Value,
 ) -> Result<(), String> {
-    let dir = work_dir(&app, &book_id);
+    validate_path_id("stage", &stage)?;
+    let dir = work_dir(&app, &book_id)?;
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let path = dir.join(format!("{stage}.json"));
     fs::write(&path, serde_json::to_string_pretty(&data).map_err(|e| e.to_string())?)
@@ -188,7 +246,7 @@ async fn get_default_output_dir(app: AppHandle) -> Result<String, String> {
 
 #[tauri::command]
 async fn delete_book(app: AppHandle, book_id: String) -> Result<(), String> {
-    let dir = work_dir(&app, &book_id);
+    let dir = work_dir(&app, &book_id)?;
     if dir.exists() {
         fs::remove_dir_all(&dir).map_err(|e| e.to_string())?;
     }
@@ -383,6 +441,11 @@ async fn download_pdf(app: AppHandle, url: String, filename: String) -> Result<S
             format!("download_pdf read: {e}")
         }
     })?;
+    // filename は `{mmsId}.pdf`（mmsId は SRU 応答由来）。データフォルダの外に書けないよう検証する
+    let stem = filename
+        .strip_suffix(".pdf")
+        .ok_or_else(|| format!("Invalid filename: {filename:?}"))?;
+    validate_path_id("filename", stem)?;
     let inbox = data_dir(&app).join("inbox");
     fs::create_dir_all(&inbox).map_err(|e| e.to_string())?;
     let dest = inbox.join(&filename);
@@ -516,9 +579,7 @@ async fn write_output_pdf(
     bytes: Vec<u8>,
     output_dir: Option<String>,
 ) -> Result<String, String> {
-    if book_id.contains('/') || book_id.contains('\\') || book_id.contains("..") {
-        return Err("Invalid book_id".to_string());
-    }
+    validate_path_id("book_id", &book_id)?;
     let dir = match output_dir.as_deref() {
         Some(d) if !d.is_empty() => PathBuf::from(d),
         _ => data_dir(&app).join("output"),
@@ -610,4 +671,24 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
+}
+
+#[cfg(test)]
+mod path_id_tests {
+    use super::validate_path_id;
+
+    #[test]
+    fn accepts_mms_ids_and_stage_names() {
+        assert!(validate_path_id("book_id", "99118253066005508").is_ok());
+        assert!(validate_path_id("stage", "ocr_meta").is_ok());
+        assert!(validate_path_id("stage", "sru-meta_2").is_ok());
+    }
+
+    #[test]
+    fn rejects_traversal_and_separators() {
+        for bad in ["", "..", "../etc", "a/b", "a\\b", "a.b", "x y", "国"] {
+            assert!(validate_path_id("book_id", bad).is_err(), "{bad:?} should be rejected");
+        }
+        assert!(validate_path_id("book_id", &"9".repeat(129)).is_err());
+    }
 }

@@ -8,10 +8,12 @@
  *   LAYOUT_DETECT : バッチOCR用（レイアウト検出のみ実行し LAYOUT_DONE を返す）
  *                   認識フェーズはメインスレッドが N 本の recognition.worker に並列委譲する
  *
- * カスケード文字認識:
- *   charCountCategory=3 → recognizer30 (16×256, ≤30文字)
- *   charCountCategory=2 → recognizer50 (16×384, ≤50文字)
- *   それ以外            → recognizer100 (16×768, ≤100文字)
+ * カスケード文字認識（NDLOCR-Lite v2.0.0 準拠。詳細は recognition-cascade.ts）:
+ *   charCountCategory=3 → recognizer30 (24×256, ≤30文字)
+ *   charCountCategory=2 → recognizer50 (24×384, ≤50文字)
+ *   それ以外            → recognizer100 (24×768, ≤100文字)
+ *   結果が長い場合は上位モデルへ繰り上げ、100文字モデルで98文字以上の横長行は左右分割して再認識する。
+ *   縦書き行は縦中横（tate-chu-yoko.ts）の再認識を設定で有効にできる。
  */
 
 import './onnx-config'
@@ -19,15 +21,19 @@ import { loadModel, setModelBaseUrl, setPreloadedBuffer } from './model-loader'
 import { LayoutDetector } from './layout-detector'
 import { TextRecognizer } from './text-recognizer'
 import { ReadingOrderProcessor } from './reading-order'
+import { JA_REC_INPUT_SHAPES } from './model-files'
+import { recognizeLineWithRecognizers } from './recognition-cascade'
+import type { CascadeResult } from './recognition-cascade'
+import type { RawImage } from './tate-chu-yoko'
 import type { TextBlock } from '../types/ocr'
 import type { WorkerInMessage, WorkerOutMessage } from '../types/worker'
 import type { RecognitionLanguage } from '../types/model-config'
 
 class OCRWorker {
   private layoutDetector: LayoutDetector | null = null
-  private recognizer30: TextRecognizer | null = null  // ≤30文字 [1,3,16,256] (日本語)
-  private recognizer50: TextRecognizer | null = null  // ≤50文字 [1,3,16,384] (日本語)
-  private recognizer100: TextRecognizer | null = null // ≤100文字 [1,3,16,768] (日本語)
+  private recognizer30: TextRecognizer | null = null  // ≤30文字 [1,3,24,256] (日本語)
+  private recognizer50: TextRecognizer | null = null  // ≤50文字 [1,3,24,384] (日本語)
+  private recognizer100: TextRecognizer | null = null // ≤100文字 [1,3,24,768] (日本語)
   private recognizerEuropean: TextRecognizer | null = null // 欧米諸語 [1,3,32,128]
   private readingOrderProcessor = new ReadingOrderProcessor()
   private isInitialized = false
@@ -126,19 +132,19 @@ class OCRWorker {
         await this.layoutDetector.initialize(layoutModelData)
 
         this.post({ type: 'OCR_PROGRESS', stage: 'initializing_models', progress: 0.83, message: 'Preparing recognition model (30)...' })
-        this.recognizer30 = new TextRecognizer([1, 3, 16, 256])
+        this.recognizer30 = new TextRecognizer([...JA_REC_INPUT_SHAPES.rec30])
         console.log('[ocr.worker] Initializing rec30...')
         await this.recognizer30.initialize(rec30Data)
         console.log('[ocr.worker] rec30 initialized')
 
         this.post({ type: 'OCR_PROGRESS', stage: 'initializing_models', progress: 0.90, message: 'Preparing recognition model (50)...' })
-        this.recognizer50 = new TextRecognizer([1, 3, 16, 384])
+        this.recognizer50 = new TextRecognizer([...JA_REC_INPUT_SHAPES.rec50])
         console.log('[ocr.worker] Initializing rec50...')
         await this.recognizer50.initialize(rec50Data)
         console.log('[ocr.worker] rec50 initialized')
 
         this.post({ type: 'OCR_PROGRESS', stage: 'initializing_models', progress: 0.96, message: 'Preparing recognition model (100)...' })
-        this.recognizer100 = new TextRecognizer([1, 3, 16, 768])
+        this.recognizer100 = new TextRecognizer([...JA_REC_INPUT_SHAPES.rec100])
         console.log('[ocr.worker] Initializing rec100...')
         await this.recognizer100.initialize(rec100Data)
         console.log('[ocr.worker] rec100 initialized')
@@ -177,7 +183,7 @@ class OCRWorker {
     if (this.layoutOnly) {
       // モバイル: rec100 のみ（WASM ランタイムを 1 つに抑えるため）
       const rec100Data = await loadModel('recognition100')
-      this.recognizer100 = new TextRecognizer([1, 3, 16, 768])
+      this.recognizer100 = new TextRecognizer([...JA_REC_INPUT_SHAPES.rec100])
       await this.recognizer100.initialize(rec100Data)
     } else {
       // デスクトップ: 3モデル全部
@@ -187,23 +193,30 @@ class OCRWorker {
         loadModel('recognition50'),
         loadModel('recognition100'),
       ])
-      this.recognizer30 = new TextRecognizer([1, 3, 16, 256])
+      this.recognizer30 = new TextRecognizer([...JA_REC_INPUT_SHAPES.rec30])
       await this.recognizer30.initialize(rec30Data)
-      this.recognizer50 = new TextRecognizer([1, 3, 16, 384])
+      this.recognizer50 = new TextRecognizer([...JA_REC_INPUT_SHAPES.rec50])
       await this.recognizer50.initialize(rec50Data)
-      this.recognizer100 = new TextRecognizer([1, 3, 16, 768])
+      this.recognizer100 = new TextRecognizer([...JA_REC_INPUT_SHAPES.rec100])
       await this.recognizer100.initialize(rec100Data)
     }
   }
 
-  /** charCountCategory に応じたモデルを選択 */
-  private selectRecognizer(charCountCategory?: number): TextRecognizer {
-    if (this.language === 'european') return this.recognizerEuropean!
-    if (!this.layoutOnly) {
-      if (charCountCategory === 3) return this.recognizer30!
-      if (charCountCategory === 2) return this.recognizer50!
-    }
-    return this.recognizer100!  // モバイルは常に rec100
+  /**
+   * 1行分の認識。日本語は NDLOCR-Lite v2 のカスケード（モデル繰り上げ・左右分割）と縦中横を適用、
+   * 欧米諸語は単一モデルで従来どおり認識する。モバイル（layoutOnly）は常に 100 文字モデル。
+   */
+  private recognizeRegion(
+    img: RawImage,
+    charCountCategory: number | undefined
+  ): Promise<CascadeResult> {
+    if (this.language === 'european') return this.recognizerEuropean!.recognizeLine(img)
+    return recognizeLineWithRecognizers(
+      img,
+      charCountCategory,
+      { rec30: this.recognizer30, rec50: this.recognizer50, rec100: this.recognizer100! },
+      this.layoutOnly
+    )
   }
 
   /** 領域OCR用: レイアウト検出 + 逐次認識 + 読み順処理 (processRegion から使用) */
@@ -249,8 +262,7 @@ class OCRWorker {
       const recognitionResults: TextBlock[] = []
       for (let i = 0; i < textRegions.length; i++) {
         const region = textRegions[i]
-        const recognizer = this.selectRecognizer(region.charCountCategory)
-        const result = await recognizer.recognizeCropped(croppedImages[i])
+        const result = await this.recognizeRegion(croppedImages[i], region.charCountCategory)
 
         if (result.confidence >= 0.3) {
           recognitionResults.push({

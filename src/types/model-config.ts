@@ -78,10 +78,11 @@ export function loadModelConfig(): ModelConfig {
     const stored = localStorage.getItem(MODEL_CONFIG_STORAGE_KEY)
     if (stored) {
       const parsed = JSON.parse(stored)
+      // 旧バージョンが保存した tateChuYoko キーなど、未知のキーは無視する（縦中横は常に ON）
       return { mathEnabled: !!parsed.mathEnabled }
     }
   } catch { /* ignore */ }
-  return DEFAULT_MODEL_CONFIG
+  return { ...DEFAULT_MODEL_CONFIG }
 }
 
 /** 文書言語の保存 */
@@ -100,7 +101,7 @@ export function loadDocumentLanguage(): DocumentLanguage {
 
 /** ダウンロードサイズ見積もり */
 export const DOWNLOAD_SIZES: Record<RecognitionLanguage, string> = {
-  ja: '146MB',
+  ja: '157MB',
   european: '107MB',
 }
 

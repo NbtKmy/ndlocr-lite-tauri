@@ -7,6 +7,8 @@ import type { ResolveFailReason, SruMetadata } from '../ai/sru-client'
 import { exportCiniiBatch } from '../output/ciniiBatchExport'
 import { exportJsonlBatch } from '../output/jsonlBatchExport'
 import type { JsonlBatchResult, JsonlBatchProgress, JsonlBatchSkipReason } from '../output/jsonlBatchExport'
+import { buildOcrMeta } from '../output/writer'
+import { classifyPdfLoadError, EmptyPdfError } from '../pipeline/pdfLoadError'
 import { loadSruConfig, saveSruConfig, DEFAULT_SRU_CONFIG } from '../utils/sruConfig'
 import type { SruConfig } from '../utils/sruConfig'
 import { loadOllamaConfig, saveOllamaConfig, DEFAULT_OLLAMA_CONFIG } from '../utils/ollamaConfig'
@@ -29,6 +31,7 @@ const STATUS_LABEL: Record<BookStatus, string> = {
   approved: '承認済',
   exported: '出力済',
   exported_no_embed: '埋め込みなし出力',
+  error: 'エラー',
 }
 const STATUS_COLOR: Record<BookStatus, string> = {
   resolving: '#607d8b',
@@ -40,6 +43,7 @@ const STATUS_COLOR: Record<BookStatus, string> = {
   approved: '#4caf50',
   exported: '#009688',
   exported_no_embed: '#e65100',
+  error: '#d32f2f',
 }
 
 const RESOLVE_LABEL: Record<string, string> = {
@@ -169,6 +173,15 @@ export function InboxView({ onReview, settingsOpen, onSettingsClose, hidden = fa
   }, [])
 
   useEffect(() => { refresh() }, [refresh])
+
+  // ReviewView 表示中も InboxView はアンマウントされず隠れているだけなので、
+  // レビュー画面から戻ったとき（hidden: true → false）に一覧を読み直す。
+  // これが無いと承認・JSONL再出力した書籍が「レビュー待ち」のまま表示されていた
+  const wasHiddenRef = useRef(hidden)
+  useEffect(() => {
+    if (wasHiddenRef.current && !hidden) refresh()
+    wasHiddenRef.current = hidden
+  }, [hidden, refresh])
 
   // ─── ISBN解決コア ────────────────────────────────────────────────────────────
 
@@ -378,7 +391,9 @@ export function InboxView({ onReview, settingsOpen, onSettingsClose, hidden = fa
     const filename = pdfPath.split('/').pop() ?? 'book.pdf'
     const file = new File([blob], filename, { type: 'application/pdf' })
     log('PDFラスタライズ中…')
-    return pdfToProcessedImages(file, 2.0, (cur, total) => log(`ページ変換 ${cur}/${total}…`))
+    const images = await pdfToProcessedImages(file, 2.0, (cur, total) => log(`ページ変換 ${cur}/${total}…`))
+    if (images.length === 0) throw new EmptyPdfError()
+    return images
   }
 
   const processBook = useCallback(async (book: BookManifest) => {
@@ -404,7 +419,20 @@ export function InboxView({ onReview, settingsOpen, onSettingsClose, hidden = fa
         ocrPages = await pipeline.readStage<OcrPage[]>(book.book_id, 'ocr')
       } else {
         // 未処理書籍: OCR → LLM 全処理
-        const images = await loadPdfFromPath(book.source_pdf)
+        let images: ProcessedImage[]
+        try {
+          images = await loadPdfFromPath(book.source_pdf)
+        } catch (e) {
+          // 配信元のファイル不良など、再試行しても直らない失敗は書籍を error にして理由を残す
+          const reason = classifyPdfLoadError(e)
+          if (reason) {
+            await pipeline.setStatus(book.book_id, 'error', reason)
+            await refresh()
+            setProcessLog(`エラー: ${reason}`)
+            return
+          }
+          throw e
+        }
         ocrPages = []
 
         for (let i = 0; i < images.length; i++) {
@@ -424,6 +452,8 @@ export function InboxView({ onReview, settingsOpen, onSettingsClose, hidden = fa
         }
 
         await pipeline.writeStage(book.book_id, 'ocr', ocrPages)
+        // OCR に使ったモデルの版を記録（books.jsonl の ocr_model_version に使う。再OCR時は上書き）
+        await pipeline.writeStage(book.book_id, 'ocr_meta', buildOcrMeta())
         await pipeline.setStatus(book.book_id, 'ocr_done')
         await refresh()
       }
@@ -1115,7 +1145,8 @@ function BookCard({
   onToggleSelect?: (bookId: string) => void
   selectDisabled?: boolean
 }) {
-  const canProcess = (book.status === 'pending' || book.status === 'ocr_done') && isReady && !isProcessing
+  // error（PDF破損など）も再試行できるようにする（配信元が直した場合のため）。成功すれば通常のステータスに戻り理由も消える
+  const canProcess = (book.status === 'pending' || book.status === 'ocr_done' || book.status === 'error') && isReady && !isProcessing
   const canReview = (book.status === 'review_pending' || book.status === 'llm_done' || book.status === 'exported' || book.status === 'exported_no_embed') && !isProcessing
 
   return (
@@ -1131,7 +1162,14 @@ function BookCard({
             title="CiNii JSON一括出力の対象に含める"
           />
         )}
-        <div className="book-card-title" title={book.source_pdf}>{book.book_id}</div>
+        <div className="book-card-title-block">
+          <div className="book-card-title" title={book.title ?? book.source_pdf}>{book.title ?? book.book_id}</div>
+          {book.title && (
+            <div className="book-card-subid">
+              {book.book_id}{book.isbn ? ` · ISBN ${book.isbn}` : ''}
+            </div>
+          )}
+        </div>
       </div>
       <div className="book-card-meta">
         <span className="status-badge" style={{ background: STATUS_COLOR[book.status] }}>
@@ -1143,11 +1181,16 @@ function BookCard({
             ({book.resolve_fail_reason})
           </span>
         )}
+        {book.status === 'error' && book.error_reason && (
+          <span className="resolve-fail-reason" title={book.error_reason}>
+            ({book.error_reason})
+          </span>
+        )}
       </div>
       <div className="book-card-actions">
         {canProcess && (
           <button className="btn-process" onClick={() => onProcess(book)}>
-            {book.status === 'ocr_done' ? 'LLM構造化' : 'OCR → LLM処理'}
+            {book.status === 'ocr_done' ? 'LLM構造化' : book.status === 'error' ? 'OCR → LLM処理（再試行）' : 'OCR → LLM処理'}
           </button>
         )}
         {canReview && (
@@ -1161,7 +1204,8 @@ function BookCard({
             className="btn-delete-book"
             title="キューから削除"
             onClick={() => {
-              if (window.confirm(`「${book.book_id}」をキューから削除しますか？`)) {
+              const label = book.title ? `「${book.title}」（${book.book_id}）` : `「${book.book_id}」`
+              if (window.confirm(`${label}をキューから削除しますか？`)) {
                 onDelete(book.book_id)
               }
             }}

@@ -8,6 +8,7 @@ export type BookStatus =
   | 'approved'
   | 'exported'
   | 'exported_no_embed'
+  | 'error'
 
 export interface BookManifest {
   book_id: string
@@ -19,6 +20,12 @@ export interface BookManifest {
   created_at: string
   updated_at: string
   resolve_fail_reason?: string
+  /** status が 'error' のときの理由（利用者向けの説明文） */
+  error_reason?: string
+  /** 表示専用（list_books が sru_meta.json から付与。manifest.json には保存されない） */
+  title?: string
+  /** 表示専用（sru_meta.json の先頭 ISBN） */
+  isbn?: string
 }
 
 /** 生OCR結果（1ページ分） */
@@ -57,6 +64,10 @@ export interface ReviewedEntry extends TocEntry {
 export interface OutputEntry extends ReviewedEntry {
   id: string
   book_id: string
+  /** heading_text の原文（OCR・レビューで確定した字体のまま）。heading_text 自体は異体字包摂後（新字体） */
+  heading_text_original: string
+  /** contributor の原文（contributor が null なら null）。contributor 自体は異体字包摂後（新字体） */
+  contributor_original: string | null
 }
 
 /** books.jsonl の1レコード */

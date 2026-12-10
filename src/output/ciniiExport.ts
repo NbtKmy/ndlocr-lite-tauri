@@ -11,6 +11,7 @@ import { lookupCiniiNcid } from '../ai/cinii-client'
 import type { SruMetadata } from '../ai/sru-client'
 import type { ReviewedEntry, CiniiBookRecord, CiniiTocEntry, CiniiSkipReason } from '../pipeline/types'
 import { loadOutputConfig } from '../utils/outputConfig'
+import { applyCharacterInclusion } from '../utils/characterInclusion'
 
 /** cinii_books.jsonl / cinii_export.log のファイル名。バッチ出力（ciniiBatchExport.ts）と共有する */
 export const CINII_FILE = 'cinii_books.jsonl'
@@ -65,6 +66,8 @@ export function toIsoWithOffset(d: Date): string {
 
 /**
  * ReviewedEntry から出力用の5項目のみを取り出す。
+ * heading_text / contributor には異体字包摂（旧字体・異体字 → 新字体）を適用する
+ * （review.json 自体は原文のまま。書誌情報の title 等は SRU の値をそのまま使う）。
  * `seq` はここで 1 始まりの表示用連番（`presentationSeq`）に置き換える。
  * 内部の `seq`（review.json / entries.jsonl / `id` の `${book_id}:${seq}` に使われる永続キー）
  * とは別物で、レビュー中に削除されたエントリの分だけ内部 seq に欠番（例: 2,3,6,8）が生じても
@@ -74,9 +77,9 @@ function toCiniiTocEntry(e: ReviewedEntry, presentationSeq: number): CiniiTocEnt
   return {
     seq: presentationSeq,
     level: e.level,
-    heading_text: e.heading_text,
+    heading_text: applyCharacterInclusion(e.heading_text),
     page_number: e.page_number,
-    contributor: e.contributor,
+    contributor: e.contributor === null ? null : applyCharacterInclusion(e.contributor),
   }
 }
 

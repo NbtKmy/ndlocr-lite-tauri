@@ -17,13 +17,16 @@ ISBN入力から始まる目次PDF自動取得・OCR・ローカルLLMによる�
 - **JSONL出力** — 処理済み目次データを構造化JSON形式で出力（PostgreSQL投入可能）。出力先フォルダはUI上で指定可能
 - **目次PDF出力** — 目次見出しと各節の著者名を1書籍1PDFファイルとして出力（ファイル名はMMS ID）。ReviewViewから任意のタイミングで生成可能
 
-### OCRタブ（ブラウザ内処理）
+### OCRタブ（ブラウザ内処理。現在UI未マウント）
+
+> OCRタブ（`src/App.tsx`）のコードは残っていますが、現在のUIにはマウントされていません（`src/main.tsx` が描画するのは InboxView / ReviewView / CreditsView のみ）。以下は機能の記録です。
 
 - **AI校正** — ボタン一つでAIがOCRテキストを元画像と比較し、誤認識を修正。差分をインラインハイライトで表示し、個別にaccept/rejectできます
 - **複数AIプロバイダ対応** — Anthropic (Claude) / OpenAI (GPT) / Google (Gemini) / Groq / カスタムエンドポイント / MCP Server
 - **並列表示UI** — 元画像とOCR結果テキストを左右に配置し、対照しやすいレイアウト（リサイズ可能）
 - **高精度レイアウト認識** — DEIMv2モデルによりテキスト行の矩形領域を自動検出
-- **カスケード文字認識** — 行の文字数に応じて3種類のPARSeqモデルを使い分け、精度を最適化（日本語モード）
+- **カスケード文字認識** — 行の文字数に応じて3種類のPARSeqモデルを使い分け、精度を最適化（日本語モード。NDLOCR-Lite v2.0.0 準拠）
+- **縦中横** — 縦書き行の中の横組み数字・英字を個別に再認識（常に ON、設定なし。パイプラインのOCRで有効）
 - **欧米諸語OCR** — 英語・ドイツ語・フランス語・スペイン語・ポルトガル語・イタリア語・オランダ語・チェコ語・ポーランド語・デンマーク語・ノルウェー語・フィンランド語に対応（OnnxTR PARSeq multilingual）。設定画面で認識言語を切替
 - **PDF・複数形式対応** — JPG / PNG / TIFF / HEIC / PDF（複数ページ対応）
 - **バッチ処理** — 複数の画像ファイルやフォルダをまとめて処理
@@ -62,7 +65,7 @@ ISBN入力から始まる目次PDF自動取得・OCR・ローカルLLMによる�
 - **ローカルLLM設定** — Ollama互換API URL、モデル名、useVisionフラグ
 - **出力先** — JSONL保存フォルダ
 
-### OCRタブ（単独OCR処理）
+### OCRタブ（単独OCR処理。現在UI未マウント）
 
 1. アプリを起動
 2. 画像（JPG/PNG/TIFF/HEIC）またはPDFをドラッグ＆ドロップするか、クリックして選択
@@ -186,18 +189,20 @@ OCR結果はブロックごとに改行されています。「改行削除」�
 
 | モデル | ファイル | サイズ | 用途 |
 |--------|---------|--------|------|
-| DEIMv2 | `deim-s-1024x1024.onnx` | 38MB | レイアウト検出（テキスト行の矩形認識） |
-| PARSeq-30 | `parseq-ndl-30.onnx` | 34MB | 文字認識（≤30文字行） |
-| PARSeq-50 | `parseq-ndl-50.onnx` | 35MB | 文字認識（≤50文字行） |
-| PARSeq-100 | `parseq-ndl-100.onnx` | 39MB | 文字認識（≤100文字行） |
+| DEIMv2 | `deim-s-1024x1024-261124.onnx` | 40MB | レイアウト検出（テキスト行の矩形認識） |
+| PARSeq-30 | `parseq-ndl-24x256-30-tiny-499epoch-261124.onnx` | 37MB | 文字認識（≤30文字行、入力 24×256） |
+| PARSeq-50 | `parseq-ndl-24x384-50-tiny-278epoch-261124.onnx` | 38MB | 文字認識（≤50文字行、入力 24×384） |
+| PARSeq-100 | `parseq-ndl-24x768-100-tiny-153epoch-261124.onnx` | 43MB | 文字認識（≤100文字行、入力 24×768） |
+
+v0.20.0 から NDLOCR-Lite v2.0.0 のモデル・推論処理に更新（旧: v1.0.0）。ファイル名は上流の配布名（末尾の `261124` は公開日）をそのまま使っています。
 
 ### 技術スタック
 
 | 要素 | 技術 |
 |------|------|
 | フレームワーク | Vite + React 19 + TypeScript |
-| OCRランタイム | onnxruntime-web 1.20.0（WASM CPUバックエンド） |
-| 日本語認識 | NDL PARSeq × 3モデル（カスケード方式） |
+| OCRランタイム | onnxruntime-web 1.17.3（WASM CPUバックエンド） |
+| 日本語認識 | NDL PARSeq × 3モデル（カスケード方式）+ 縦中横の再認識 |
 | 欧米諸語認識 | OnnxTR PARSeq multilingual（12言語、単一モデル） |
 | 数式認識 | pix2text-mfr（DeiT encoder + TrOCR decoder、LaTeX出力） |
 | 数式表示 | MathJax 3（CDN） |
@@ -216,10 +221,12 @@ OCR結果はブロックごとに改行されています。「改行削除」�
   → imageLoader / pdfLoader → ImageData
   → Web Worker
     1. DEIMv2 レイアウト検出 → テキスト行の矩形 + 文字数カテゴリ
-    2. カスケード文字認識（PARSeq × 3モデル）
-       charCountCategory=3 → PARSeq-30
-       charCountCategory=2 → PARSeq-50
-       その他               → PARSeq-100
+       （信頼度 > 0.25、同一クラスで90%以上重なる小さい矩形を抑制、行は IoU 0.2 の NMS）
+    2. カスケード文字認識（PARSeq × 3モデル、NDLOCR-Lite v2.0.0 準拠）
+       charCountCategory=3 → PARSeq-30（結果が25文字以上なら PARSeq-50 へ）
+       charCountCategory=2 → PARSeq-50（結果が45文字以上なら PARSeq-100 へ）
+       その他               → PARSeq-100（98文字以上の横長行は左右半分に分けて認識し連結）
+       縦書き行は縦中横（縦書き中の横組み文字列）を常に再認識（再認識の方が長い場合のみ採用）
     3. 読み順ソート（縦書き右→左）
   → メインスレッド → 結果表示 + IndexedDB保存
 ```
@@ -258,7 +265,7 @@ npm run mcp-server
 
 ## 注意事項
 
-- **ONNXモデル同梱** — 高精度レイアウト検出・文字認識に必要なONNXモデル（計約146MB）はアプリに同梱済みです。別途ダウンロードは不要
+- **ONNXモデル同梱** — 高精度レイアウト検出・文字認識に必要なONNXモデル（計約157MB）はアプリに同梱済みです。別途ダウンロードは不要
 - **パイプラインモード** — ローカルLLM（Ollama等）の事前セットアップが必要です。設定パネルでエンドポイントとモデルを指定してください
 - **OCRタブ** — 処理時間はハードウェア性能に依存します（GPU加速なしのCPU推論のため、1枚あたり数十秒かかる場合があります）
 - **AI校正機能** — 使用するには各AIプロバイダのAPIキーが必要です。APIキーはアプリ内で暗号化して保存されます。外部サーバーには送信されません
@@ -283,6 +290,7 @@ npm run mcp-server
   - **DEIMv2** — [ShihuaHuang95/DEIM](https://github.com/ShihuaHuang95/DEIM) — レイアウト検出モデル
   - **PARSeq** — [baudm/parseq](https://github.com/baudm/parseq) — 文字認識モデル
   - **NDLmoji.yaml** — 国立国会図書館 — 日本語文字セット定義
+  - **異体字包摂の変換表**（`src/config/character_inclusion_mapping.csv`） — NDLOCR-Lite v2.0.0 同梱。出典は国立国会図書館 [tugidigi-web](https://github.com/ndl-lab/tugidigi-web) の `jd_book.json`（char filter）
 - **[ndlocrlite-web](https://github.com/yuta1984/ndlocrlite-web)** — 橋本雄太氏（国立歴史民俗博物館）によるWeb移植
 - **[ndlocr-lite-web-ai-deluxe](https://github.com/somiyagawa/ndlocr-lite-web-ai-deluxe)** — 宮川創氏（筑波大学）によるUI拡張
   - 画像前処理（明るさ・コントラスト・シャープネス・二値化・ノイズ除去・傾き補正・湾曲補正・ページ分割）
@@ -291,6 +299,25 @@ npm run mcp-server
   - 縦書き表示モード
 
 ## 変更履歴
+
+### v0.20.0（2026-12-10）
+
+- feat: OCRモデルと推論処理を NDLOCR-Lite v2.0.0 に更新。レイアウト検出（`deim-s-1024x1024-261124.onnx`）と文字認識 PARSeq 3モデル（入力高さを 16 → 24 に変更した `parseq-ndl-24x{256,384,768}-…-261124.onnx`）を差し替え、旧ファイル（`deim-s-1024x1024.onnx` / `parseq-ndl-{30,50,100}.onnx`）は削除した。ファイル名は上流の配布名そのままにして古いキャッシュを誤参照しないようにしている。ファイル名と PARSeq の入力形状は `src/worker/model-files.ts` に集約（onnxruntime-web 1.17 は入力メタデータを公開しないため入力高さは定数で持つ）。欧米諸語用の `parseq-multilingual.onnx` は変更なし。ダウンロードサイズの目安は日本語モデルで 146MB → 157MB
+- feat: 文字認識の前処理・後処理を上流 v2 に合わせた。(1) 画像をチャンネル BGR 順で入力するよう修正（従来は RGB 順で入力しており、上流と食い違っていた）、(2) 90度回転の条件を `h > w` から `h > w * 0.8` に変更、(3) 正規化は `x/127.5 - 1`、(4) 「、」「。」の前後の ASCII スペースを除去。あわせて、デコードで連続する同一文字を除去していた処理（CTC 用の処理で、自己回帰の PARSeq では「ーー」「……」「1999」などが欠落する）と、インデックス 1〜3 の文字を読み飛ばしていた処理を削除し、上流と同じく「argmax → 0 で打ち切り → `charList[i-1]`」に統一した。欧米諸語モデルの処理は従来どおり
+- feat: レイアウト検出の後処理を上流 v2 に合わせた。信頼度のしきい値 0.3 → 0.25（`> 0.25`）、矩形を `[0, max(幅,高さ)]` にクリップ、同一クラスで「交差面積 / 小さい方の面積 ≥ 0.9」の矩形は小さい方を除外。行（line_*）にはさらにクラスを区別しない IoU NMS を残し、しきい値を 0.5 → 0.2（上流 ocr.py の `--det-iou-threshold` 既定値）に変更した。上流 v2 の `deim.py` は `iou_threshold` を保持するだけで後処理に使っていないが、同位置に line_main / line_title が二重検出されるとOCR結果が重複するため（実データで確認）残している
+- feat: カスケード認識を上流 `process_cascade` に合わせた。30文字モデルの結果が25文字以上なら50文字モデルで、50文字モデルの結果が45文字以上なら100文字モデルで再認識し、100文字モデルの結果が98文字以上かつ横長の行は画像を左右半分に分けてそれぞれ100文字モデルで認識して連結する（`src/worker/recognition-cascade.ts`。ORT に依存しない純粋関数で、ユニットテストあり）
+- feat: 縦中横（tate-chu-yoko）対応。縦書きの行の中に埋め込まれた横組みの数字・英字（例: 「平成30年」の「30」）を、縦方向の投影でブロックに分けて個別に回転なしで読み直し、通常認識より文字数が多ければ採用する（`src/worker/tate-chu-yoko.ts`。上流 `tcy_wrapper.py` の移植で既定パラメータも同じ）。設定はなく常に ON。パイプライン（InboxView の OCR）に適用される。縦長の行（h > w）の日本語モデルのみが対象
+- feat: 異体字包摂（旧字体・異体字・互換文字を新字体・標準字形へ正規化）を追加。変換表は NDLOCR-Lite v2.0.0 同梱の `character_inclusion_mapping.csv`（4,905行。出典: 国立国会図書館 tugidigi-web の `jd_book.json`）を `src/config/` に同梱し、2文字以上の変換元を長い一致優先で置換したあと1文字の変換元を置換する（`src/utils/characterInclusion.ts`。コードポイント単位で処理）。上流 Python 実装との出力一致を約7,900ケースで確認済み
+  - 設定やトグルはなく、**出力時に常に新字体へ変換**する。`review.json` / `draft.json` / ReviewView の表示・編集は原文のまま変えない
+  - `entries.jsonl`: `heading_text` / `contributor` を新字体にし、原文を `heading_text_original` / `contributor_original`（`contributor` が無ければ null）に残す。`raw_ocr_text` は変換しない。チャンク埋め込みの入力（親見出し・見出し・著者）も新字体から作る（書籍タイトルはそのまま）
+  - CiNii JSON（単体 `cinii_books.jsonl`・一括 `cinii_batch_*.json`）の `toc[].heading_text` / `contributor` と、目次PDFの見出し・著者名を新字体にする。SRU 由来の書誌情報（書籍タイトル等）と `books.jsonl` は変換しない
+  - `books.jsonl` の `ocr_model_version` は、OCR 実行時に `work/{mmsId}/ocr_meta.json` へ記録した版を書き出すように変更。v0.20.0 以降に OCR した書籍は `2.0.0`、それ以前に OCR した書籍は再出力しても `1.0.0` のまま。詳細は `docs/output-schema.md`
+- 注意: 旧モデルとの認識結果の差や、v0.19.x 以前に出力した `entries.jsonl` の行は `heading_text` が原文（旧字体のまま）で `*_original` も無い点に注意。既存データへ反映するには InboxView の「選択をJSONL一括再出力（埋め込み付き）」を使う（埋め込みも新字体の文字列で再計算される）
+- feat: 目次PDFが壊れている（pdf.js の `InvalidPDFException`）・ページが無い・ファイルが見つからない場合、書籍を新ステータス `error`（赤い「エラー」バッジ、「その他」グループ）にし、理由（例:「PDFが破損しています（配信元のファイル不良の可能性）…」）を `manifest.json` の `error_reason` に保存してカードに表示するようにした。従来は pdf.js の英語メッセージ（`Invalid PDF structure.`）が処理ログに出るだけで、書籍は「未処理」のまま残っていた。Ollama 停止など一時的な失敗は従来どおりログ表示のみでステータスは変えない。`error` の書籍は「OCR → LLM処理（再試行）」で再実行でき、成功すれば通常のステータスに戻り理由も消える
+- feat: レビュー画面のエントリ編集で「＋ 追加 ▾」メニューから「選択行の上に追加」「選択行の下に追加」「最下部に追加」を選べるようにした。従来は常に末尾への追加で、長い目次では追加した行を目的の位置まで持っていくのが大変だった。選択行は最後にクリック（編集）した行で、✓ で編集を終えても左端の色付き線で示される。上下に追加した行は選択行の階層と元ページを引き継ぐ。途中に挿入すると seq と表示順がずれるため、挿入時に全行の seq を表示順に 1 から振り直す（`entries.jsonl` は書籍単位で置き換えるので id が変わっても重複しない）
+- fix(security): MMS ID（SRU 応答由来）をファイルパスに使う前に検証するようにした。`work/{mmsId}/`・`inbox/{mmsId}.pdf`・`toc_pdf/{mmsId}.pdf` とステージ名（`{stage}.json`）は英数字・`_`・`-` のみ（128文字以内）を許可し、それ以外は拒否する。`../` などを含む不正な ID でデータフォルダの外に書き込めないようにするため
+- fix: レビュー画面で承認・再出力してから処理キューに戻っても、書籍が「レビュー待ち」のまま表示されていた問題を修正。ReviewView 表示中も InboxView は隠れているだけでアンマウントされないため、初回表示時にしか一覧を読み直していなかった。レビュー画面から戻ったときに一覧を再取得するようにした
+- feat: 処理キュー（InboxView）の書籍カードに書名を表示するようにした。従来は MMS ID しか出ておらず目的の書籍を探しにくかったため、書名（`sru_meta.json` の `titleOriginal`、無ければ `titleRomanized`）を太字で、その下に MMS ID と先頭の ISBN を小さく表示する。書誌情報が無い書籍は従来どおり MMS ID を表示。削除確認ダイアログにも書名を出す。書名・ISBN は `list_books` が一覧取得時に `sru_meta.json` から読んで付与する表示専用の値で、`manifest.json` には保存しない
 
 ### v0.19.0（2026-09-11）
 

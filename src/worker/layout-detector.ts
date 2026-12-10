@@ -1,6 +1,6 @@
 /**
  * レイアウト検出モジュール（DEIMv2モデル）
- * 参照実装: ndlocr-lite/src/deim.py
+ * 参照実装: ndlocr-lite v2.0.0 src/deim.py
  *
  * DEIMモデルの入出力:
  *   入力[0]: 画像テンソル [1, 3, H, W] (ImageNet正規化)
@@ -14,6 +14,8 @@
 import type * as OrtType from 'onnxruntime-web'
 import { ort, createSession } from './onnx-config'
 import type { TextRegion, PageBlock, LayoutDetectionResult } from '../types/ocr'
+import { DET_CONF_THRESHOLD, nmsByIou, suppressOverlappingRegions } from './layout-postprocess'
+import type { ClassBox } from './layout-postprocess'
 
 // ndl.yaml の line クラスID (0-indexed, class_index = label - 1)
 const LINE_CLASS_IDS = new Set([1, 2, 3, 4, 5, 16]) // line_main, line_caption, line_ad, line_note, line_note_tochu, line_title
@@ -32,7 +34,7 @@ interface PreprocessResult {
 
 export class LayoutDetector {
   private session: OrtType.InferenceSession | null = null
-  // deim-s-1024x1024.onnx の実際の入力サイズ（ファイル名は 1024 だが実体は 800x800）
+  // deim-s-1024x1024-261124.onnx の実際の入力サイズ（ファイル名は 1024 だが実体は 800x800）
   private inputSize = { width: 800, height: 800 }
   private initialized = false
 
@@ -177,72 +179,73 @@ export class LayoutDetector {
       const scaleX = metadata.maxWH / this.inputSize.width
       const scaleY = metadata.maxWH / this.inputSize.height
 
-      const confThreshold = 0.3
-
+      // 1. 信頼度で絞り込み、maxWH 空間の整数座標（0 方向への切り捨て）に変換して [0, maxWH] にクリップ
+      const maxWH = metadata.maxWH
+      const clip = (v: number) => Math.min(maxWH, Math.max(0, v))
+      const candidates: Array<ClassBox & { score: number; charCount: number }> = []
       for (let i = 0; i < numDetections; i++) {
         const score = scoresData[i]
-        if (score < confThreshold) continue
+        if (score <= DET_CONF_THRESHOLD) continue
+        candidates.push({
+          // class_ids は 1-indexed → 0-indexed に変換
+          classIndex: Number(classIdsRaw[i]) - 1,
+          x1: clip(Math.trunc(bboxesData[i * 4 + 0] * scaleX)),
+          y1: clip(Math.trunc(bboxesData[i * 4 + 1] * scaleY)),
+          x2: clip(Math.trunc(bboxesData[i * 4 + 2] * scaleX)),
+          y2: clip(Math.trunc(bboxesData[i * 4 + 3] * scaleY)),
+          score,
+          charCount: charCountsData ? charCountsData[i] : 100,
+        })
+      }
 
-        // class_ids は 1-indexed → 0-indexed に変換
-        const classId = Number(classIdsRaw[i]) - 1
+      // 2. 同一クラスで大きく重なる矩形は小さい方を抑制（上流 v2 の _suppress_overlapping_regions）
+      const suppressed = suppressOverlappingRegions(candidates)
 
-        const x1 = bboxesData[i * 4 + 0] * scaleX
-        const y1 = bboxesData[i * 4 + 1] * scaleY
-        const x2 = bboxesData[i * 4 + 2] * scaleX
-        const y2 = bboxesData[i * 4 + 3] * scaleY
+      // 3. 行（line_*）はクラスを区別しない IoU NMS（しきい値 0.2）で二重検出をまとめる。
+      //    上流 v2 は iou_threshold を後処理で使っていないが、line_main / line_title が同位置に
+      //    二重検出されるとOCR結果が重複するため、従来どおり NMS を残している（text_block は対象外）。
+      const lineCandidates = suppressed.filter((c) => LINE_CLASS_IDS.has(c.classIndex))
+      const keptLines = new Set(nmsByIou(lineCandidates))
+      const kept = suppressed.filter((c) => !LINE_CLASS_IDS.has(c.classIndex) || keptLines.has(c))
 
-        if (classId === BLOCK_CLASS_ID) {
+      // 4. 画像座標系へ変換して line / block に振り分け
+      for (const c of kept) {
+        const { classIndex, score } = c
+        if (classIndex === BLOCK_CLASS_ID) {
           // text_block: 段・カラム境界として収集（高さ拡張なし）
-          const finalX1 = Math.max(0, Math.round(x1))
-          const finalY1 = Math.max(0, Math.round(y1))
-          const finalX2 = Math.min(metadata.originalWidth, Math.round(x2))
-          const finalY2 = Math.min(metadata.originalHeight, Math.round(y2))
+          const finalX1 = Math.max(0, c.x1)
+          const finalY1 = Math.max(0, c.y1)
+          const finalX2 = Math.min(metadata.originalWidth, c.x2)
+          const finalY2 = Math.min(metadata.originalHeight, c.y2)
           const width = finalX2 - finalX1
           const height = finalY2 - finalY1
           if (width >= 10 && height >= 10) {
             blockDetections.push({ x: finalX1, y: finalY1, width, height })
           }
-        } else if (LINE_CLASS_IDS.has(classId)) {
+        } else if (LINE_CLASS_IDS.has(classIndex)) {
           // ライン: バウンディングボックスを上下2%拡張
-          const boxHeight = y2 - y1
+          const boxHeight = c.y2 - c.y1
           const deltaH = boxHeight * 0.02
-          const finalX1 = Math.max(0, Math.round(x1))
-          const finalY1 = Math.max(0, Math.round(y1 - deltaH))
-          const finalX2 = Math.min(metadata.originalWidth, Math.round(x2))
-          const finalY2 = Math.min(metadata.originalHeight, Math.round(y2 + deltaH))
+          const finalX1 = Math.max(0, c.x1)
+          const finalY1 = Math.max(0, Math.round(c.y1 - deltaH))
+          const finalX2 = Math.min(metadata.originalWidth, c.x2)
+          const finalY2 = Math.min(metadata.originalHeight, Math.round(c.y2 + deltaH))
           const width = finalX2 - finalX1
           const height = finalY2 - finalY1
           if (width >= 10 && height >= 10) {
-            const charCountCategory = charCountsData ? charCountsData[i] : 100
-            lineDetections.push({ x: finalX1, y: finalY1, width, height, confidence: score, classId, charCountCategory })
+            lineDetections.push({
+              x: finalX1, y: finalY1, width, height,
+              confidence: score, classId: classIndex, charCountCategory: c.charCount,
+            })
           }
         }
       }
 
-      return { lines: this.nms(lineDetections), blocks: blockDetections }
+      return { lines: lineDetections, blocks: blockDetections }
     } catch (error) {
       console.error('Error in postprocessing:', error)
       return { lines: [], blocks: [] }
     }
-  }
-
-  private nms(detections: TextRegion[], iouThreshold = 0.5): TextRegion[] {
-    const sorted = [...detections].sort((a, b) => b.confidence - a.confidence)
-    const keep: TextRegion[] = []
-    for (const d of sorted) {
-      if (keep.every((k) => this.iou(k, d) < iouThreshold)) keep.push(d)
-    }
-    return keep
-  }
-
-  private iou(a: TextRegion, b: TextRegion): number {
-    const ax2 = a.x + a.width, ay2 = a.y + a.height
-    const bx2 = b.x + b.width, by2 = b.y + b.height
-    const ix = Math.max(0, Math.min(ax2, bx2) - Math.max(a.x, b.x))
-    const iy = Math.max(0, Math.min(ay2, by2) - Math.max(a.y, b.y))
-    const inter = ix * iy
-    if (inter === 0) return 0
-    return inter / (a.width * a.height + b.width * b.height - inter)
   }
 
   dispose(): void {

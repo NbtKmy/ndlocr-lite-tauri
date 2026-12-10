@@ -280,6 +280,39 @@ describe('exportCiniiBatch', () => {
     expect(written[0].toc.map(t => t.heading_text)).toEqual(['見出し2', '見出し3', '見出し6', '見出し8'])
   })
 
+  it('新字体変換: NCID再利用時も toc は review.json から作り直して新字体にし、古い toc を引き継がない', async () => {
+    const stale: CiniiBookRecord = {
+      book_id: 'B1',
+      cinii_ncid: 'BBKNOWN',
+      title: '舊體の書',
+      pub_year: '2012',
+      isbn: ['9784167137113'],
+      exported_at: '2026-01-01T00:00:00+09:00',
+      toc: [{ seq: 1, level: 1, heading_text: '古い目次', page_number: 1, contributor: null }],
+    }
+    readOutputFile.mockResolvedValue(JSON.stringify(stale) + '\n')
+    readStage.mockResolvedValue([{ ...entry(1), heading_text: '國體の本義', contributor: '澤田 廣' }])
+
+    const r = await exportCiniiBatch([{ bookId: 'B1', sruMeta: { ...meta(), titleOriginal: '舊體の書' } }], FIXED)
+
+    expect(lookup).not.toHaveBeenCalled()
+    const written = JSON.parse(findAppend(r.fileName!)[1] as string) as CiniiBookRecord[]
+    expect(written[0].cinii_ncid).toBe('BBKNOWN')
+    expect(written[0].toc[0].heading_text).toBe('国体の本義')
+    expect(written[0].toc[0].contributor).toBe('沢田 広')
+    expect(written[0].title).toBe('舊體の書')
+  })
+
+  it('新字体変換: 新規照会分の cinii_books.jsonl への upsert も新字体', async () => {
+    readStage.mockResolvedValue([{ ...entry(1), heading_text: '國體の本義' }])
+    lookup.mockResolvedValue({ ncid: 'BBX', hits: 1, queriedIsbns: ['9784167137113'] })
+
+    await exportCiniiBatch([{ bookId: 'B1', sruMeta: meta() }], FIXED)
+
+    const rec = upsert.mock.calls[0][2][0] as CiniiBookRecord
+    expect(rec.toc[0].heading_text).toBe('国体の本義')
+  })
+
   it('buildCiniiRecordはentries配列を変更しない（非破壊）', async () => {
     const gapped: ReviewedEntry[] = [2, 3, 6, 8].map(seq => entry(seq))
     const snapshot = gapped.map(e => ({ ...e }))

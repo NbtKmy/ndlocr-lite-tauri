@@ -3128,7 +3128,9 @@ button:focus-visible { outline: 2px solid var(--color-primary); outline-offset: 
 
 .book-card-title-row { display: flex; align-items: flex-start; gap: 6px; }
 .book-card-select { margin-top: 2px; flex-shrink: 0; cursor: pointer; }
-.book-card-title { font-weight: 600; font-size: 0.9rem; word-break: break-all; }
+.book-card-title-block { min-width: 0; flex: 1; }
+.book-card-title { font-weight: 600; font-size: 0.9rem; word-break: break-all; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.book-card-subid { font-size: 0.75rem; color: var(--color-text-secondary); word-break: break-all; margin-top: 2px; }
 .book-card-meta { display: flex; align-items: center; gap: 8px; }
 
 .batch-export-panel {
@@ -3336,6 +3338,20 @@ button:disabled { opacity: 0.5; cursor: not-allowed; }
 .entry-editor { display: flex; flex-direction: column; gap: 8px; }
 .entry-editor-header { display: flex; align-items: center; justify-content: space-between; font-weight: 600; font-size: 0.9rem; }
 .entry-editor-controls { display: flex; gap: 6px; align-items: center; }
+.entry-add-menu-wrap { position: relative; }
+.entry-add-menu {
+  position: absolute; top: calc(100% + 4px); left: 0; z-index: 20;
+  display: flex; flex-direction: column; min-width: 160px;
+  background: var(--color-surface); border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm); box-shadow: 0 4px 12px rgba(0, 0, 0, 0.15); padding: 4px 0;
+}
+.entry-add-menu button {
+  background: none; border: none; text-align: left; padding: 6px 12px;
+  font-size: 0.85rem; color: var(--color-text); cursor: pointer; white-space: nowrap;
+}
+.entry-add-menu button:hover:not(:disabled) { background: var(--color-primary-light); }
+.entry-add-menu button:disabled { color: var(--color-text-tertiary); cursor: not-allowed; }
+.entry-row-selected { box-shadow: inset 3px 0 0 var(--color-primary); }
 
 /* Markdownエディタ */
 .btn-md-toggle { border: 1px solid var(--color-border) !important; background: transparent; color: var(--color-text); }
