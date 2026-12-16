@@ -338,6 +338,18 @@ async fn ollama_chat(
         .content)
 }
 
+/// ベクトルを L2 正規化（ノルム1）する。
+/// 旧 Ollama `/api/embeddings` はノルム約25の非正規化ベクトルを返していたため、
+/// Ollama のバージョンやモデルに依らずノルム1を保証する目的で適用する。
+/// ノルムが 0 または非有限の場合はそのまま返す。
+fn l2_normalize(v: Vec<f32>) -> Vec<f32> {
+    let norm = v.iter().map(|&x| (x as f64) * (x as f64)).sum::<f64>().sqrt();
+    if norm == 0.0 || !norm.is_finite() {
+        return v;
+    }
+    v.into_iter().map(|x| (x as f64 / norm) as f32).collect()
+}
+
 #[tauri::command]
 async fn ollama_embed(
     model: String,
@@ -370,6 +382,7 @@ async fn ollama_embed(
         .embeddings
         .into_iter()
         .next()
+        .map(l2_normalize)
         .ok_or_else(|| "Embed error: empty embeddings array".to_string())
 }
 
@@ -690,5 +703,41 @@ mod path_id_tests {
             assert!(validate_path_id("book_id", bad).is_err(), "{bad:?} should be rejected");
         }
         assert!(validate_path_id("book_id", &"9".repeat(129)).is_err());
+    }
+}
+
+#[cfg(test)]
+mod l2_normalize_tests {
+    use super::l2_normalize;
+
+    fn norm(v: &[f32]) -> f64 {
+        v.iter().map(|&x| (x as f64) * (x as f64)).sum::<f64>().sqrt()
+    }
+
+    #[test]
+    fn normalizes_3_4_to_0_6_0_8() {
+        let r = l2_normalize(vec![3.0, 4.0]);
+        assert!((r[0] - 0.6).abs() < 1e-6);
+        assert!((r[1] - 0.8).abs() < 1e-6);
+    }
+
+    #[test]
+    fn result_has_unit_norm() {
+        let v: Vec<f32> = (0..1024).map(|i| ((i as f32) * 0.37).sin() * 25.0 + 1.5).collect();
+        assert!((norm(&l2_normalize(v)) - 1.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn zero_vector_stays_zero() {
+        assert_eq!(l2_normalize(vec![0.0, 0.0, 0.0]), vec![0.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn already_normalized_is_unchanged() {
+        let v = vec![0.6_f32, 0.8];
+        let r = l2_normalize(v.clone());
+        for (a, b) in v.iter().zip(r.iter()) {
+            assert!((a - b).abs() < 1e-6);
+        }
     }
 }

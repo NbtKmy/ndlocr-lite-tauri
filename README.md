@@ -300,6 +300,10 @@ npm run mcp-server
 
 ## 変更履歴
 
+### v0.20.1（2026-12-17）
+
+- fix: 埋め込みベクトルを Rust 側（`ollama_embed`）で常に L2 正規化（ノルム1）して返すようにした。v0.15.x 以前は Ollama の `/api/embeddings` を使っておりノルム約25の非正規化ベクトルを出力していた（v0.16.0 で `/api/embed` に切替済みで現行出力は正規化済み）。古い出力が残っている `books.jsonl` / `entries.jsonl` の行は InboxView の「選択をJSONL一括再出力（埋め込み付き）」で再出力すると正規化される。
+
 ### v0.20.0（2026-12-10）
 
 - feat: OCRモデルと推論処理を NDLOCR-Lite v2.0.0 に更新。レイアウト検出（`deim-s-1024x1024-261124.onnx`）と文字認識 PARSeq 3モデル（入力高さを 16 → 24 に変更した `parseq-ndl-24x{256,384,768}-…-261124.onnx`）を差し替え、旧ファイル（`deim-s-1024x1024.onnx` / `parseq-ndl-{30,50,100}.onnx`）は削除した。ファイル名は上流の配布名そのままにして古いキャッシュを誤参照しないようにしている。ファイル名と PARSeq の入力形状は `src/worker/model-files.ts` に集約（onnxruntime-web 1.17 は入力メタデータを公開しないため入力高さは定数で持つ）。欧米諸語用の `parseq-multilingual.onnx` は変更なし。ダウンロードサイズの目安は日本語モデルで 146MB → 157MB

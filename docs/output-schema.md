@@ -69,7 +69,7 @@ CiNii JSON一括出力とチェックボックス選択を共有）。どちら�
   "embed_model": "bge-m3",        // 埋め込みモデル名
   "embed_dim": 1024,              // 埋め込み次元数
   "processed_at": "string",       // 処理日時（形式は要確認。取り込み前に実値を1件確認すること）
-  "embedding": [/* 1024 floats, 省略可 */]  // 書籍レベルベクトル。埋め込み失敗時は欠損
+  "embedding": [/* 1024 floats, 省略可 */]  // 書籍レベルベクトル（L2正規化済み・ノルム1）。埋め込み失敗時は欠損
 }
 ```
 
@@ -94,7 +94,7 @@ CiNii JSON一括出力とチェックボックス選択を共有）。どちら�
   "confidence": 0.87,           // OCR信頼度推定値
   "reviewed": true,             // 人によるレビュー済みか
   "edited": false,              // 人が手修正したか
-  "embedding": [/* 1024 floats, 省略可 */]  // bge-m3 埋め込み。埋め込み失敗時は欠損
+  "embedding": [/* 1024 floats, 省略可 */]  // bge-m3 埋め込み（L2正規化済み・ノルム1）。埋め込み失敗時は欠損
 }
 ```
 
@@ -239,6 +239,10 @@ routineになった現在は、ログを `grep` するだけでは異常判定�
 - **`embedding` は欠損し得る。** 埋め込み失敗時（アプリの `exported_no_embed` ステータス）、
   books・entries は埋め込みなしで出力される。DBの `embedding` カラムは **nullable** とし、
   欠損レコードを拒否しないこと。セマンティック検索は `WHERE embedding IS NOT NULL` で対象を絞る。
+- **埋め込みは L2 正規化済み（ノルム1）。** v0.20.1 以降、Rust 側（`ollama_embed`）で常に正規化して出力する
+  ため、内積とコサイン類似度は等価（pgvector では `<#>` / `<=>` のどちらでも同じ順位になる）。
+  v0.15.x 以前に出力した行は Ollama の `/api/embeddings` 由来でノルム約25の非正規化ベクトルのことがあり、
+  InboxView の「選択をJSONL一括再出力（埋め込み付き）」で再出力するまで正規化されない。
 - **`entries.id` は再処理で不安定。** `id = "{book_id}:{seq}"` で、再レビュー時に seq が
   振り直されるため id が変わる。書籍の再取り込みは「該当 `book_id` の entries を全DELETE →
   全INSERT」をトランザクション内で行う（id単位のupsertにしない）。

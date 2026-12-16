@@ -71,7 +71,7 @@ NDLOCR Lite for TOC は、国立国会図書館の NDLOCR-Lite をベースに�
 - **PDF処理:** pdfjs-dist 4.9.0
 - **OCR処理:** Web Worker（非同期）
 - **ローカルLLM:** Ollama互換APIエンドポイント（reqwest経由、CORS回避）
-- **埋め込み:** bge-m3:latest（1024次元、Ollama経由）
+- **埋め込み:** bge-m3:latest（1024次元、Ollama経由。Rust の ollama_embed で L2 正規化してから返す）
 - **フォルダ選択:** tauri-plugin-dialog
 - **モデルキャッシュ:** IndexedDB（OCR結果履歴のみ）
 - **差分表示:** diff-match-patch
