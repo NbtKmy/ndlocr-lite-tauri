@@ -109,6 +109,7 @@ ndlocr-lite-web-ai/
 │   │   ├── sru-client.ts          # ISBN→SRU→MARC-XMLパース（880リンク解決・856選別・AVA所蔵）
 │   │   ├── toc-structuring.ts     # ローカルLLMによる目次OCR構造化（非TOCページ事前除外）
 │   │   ├── embeddings.ts          # bge-m3 埋め込み（書籍レベル + チャンクレベル）
+│   │   ├── boilerplateHeadings.ts # 定型見出し（はじめに・あとがき・参考文献 等）の判定。完全一致のみ。該当エントリは埋め込みを計算しない
 │   │   └── cinii-client.ts        # ISBN→CiNii Books OpenSearch→NCID解決
 │   ├── components/
 │   │   ├── layout/
@@ -214,6 +215,10 @@ ISBN入力（単体 / CSV一括）
     - 出力済みの書籍を開いた場合、review.json を優先して読み込む（無ければ draft.json にフォールバック）
     - 承認時: 出力先確認ダイアログ（フォルダ選択可）
   → 埋め込み（bge-m3: チャンクレベル + 書籍レベル）
+    - 定型見出し（はじめに・あとがき・参考文献 等。boilerplateHeadings.ts の `isBoilerplateHeading`、正規化後の完全一致、
+      著者名の有無は不問）のエントリは埋め込みをスキップし、entries.jsonl の `embedding` キーを欠損させる（行は出力する）。
+      書名前置きの埋め込みが書名に近い検索で本文の章より上位に来る検索ノイズを避けるため。失敗ではないので
+      exported_no_embed にはならない（embedEntries が結果に含めないだけで例外も出さない）
   → JSONL出力（books.jsonl + entries.jsonl、出力先設定可。book_id / entry.id をキーに upsert するため
     再承認しても行が重複しない）
     - entries.jsonl の heading_text / contributor は出力時に異体字包摂（旧字体・異体字→新字体）を適用した値。

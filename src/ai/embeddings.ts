@@ -7,6 +7,7 @@ import { pipeline } from '../pipeline/api'
 import type { TocEntry } from '../pipeline/types'
 import type { SruMetadata } from './sru-client'
 import { applyCharacterInclusion } from '../utils/characterInclusion'
+import { isBoilerplateHeading } from './boilerplateHeadings'
 
 const DEFAULT_EMBED_MODEL = 'bge-m3:latest'
 const DEFAULT_EMBED_DIM = 1024
@@ -55,6 +56,12 @@ export interface EmbedResult {
   embed_text: string
 }
 
+/**
+ * 目次エントリごとの埋め込みを計算する。
+ * 定型見出し（はじめに・あとがき・参考文献 等。boilerplateHeadings.ts 参照）は書名の前置きに引きずられて
+ * 検索ノイズになるため Ollama を呼ばず、戻り値にも含めない（出力側で `embedding` が欠損する）。
+ * これは失敗ではないので、呼び出し側のエラー扱い（exported_no_embed）にはならない。
+ */
 export async function embedEntries(
   entries: TocEntry[],
   bookTitle: string | null,
@@ -70,6 +77,12 @@ export async function embedEntries(
 
   for (let i = 0; i < entries.length; i++) {
     const entry = entries[i]
+    if (isBoilerplateHeading(entry.heading_text)) {
+      // 埋め込みはスキップするが、後続エントリの親見出しとして使うためマップは更新する
+      parentHeadings.set(entry.level, entry.heading_text)
+      opts.onProgress?.(i + 1, entries.length)
+      continue
+    }
     const embedText = buildEmbedText(entry, bookTitle, parentHeadings)
     const embedding = await pipeline.ollamaEmbed(model, embedText, opts.ollamaUrl)
 
